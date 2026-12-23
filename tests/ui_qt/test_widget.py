@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 import shiboken6  # noqa: E402
-from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -102,17 +102,25 @@ def test_cancel(widget, monkeypatch):
     assert widget._model.rowCount() == 2
 
 
-def test_a_double_click_starts_one_lookup(widget, service):
+def test_a_double_click_starts_one_lookup(widget, monkeypatch):
+    release, sent, send = threading.Event(), [], lookup._send
+
+    def held(*arguments):
+        sent.append(arguments)
+        release.wait(5)
+        return send(*arguments)
+
+    monkeypatch.setattr(lookup, "_send", held)
     widget.resize(700, 500)
     widget.show()
-    service.requests.clear()
     toolbar = widget.findChild(QtWidgets.QToolBar)
-    place = toolbar.widgetForAction(widget._analyze).geometry().center()
+    place = toolbar.widgetForAction(widget._analyze).pos() + QPoint(10, 10)
     for _ in range(2):
         QTest.mouseClick(toolbar.childAt(place), Qt.MouseButton.LeftButton)
-        QTest.qWait(20)
+        QTest.qWait(100)  # the toolbar may move its buttons
+    release.set()
     wait_until(widget._analyze.isEnabled)
-    assert len(service.requests) == 1
+    assert len(sent) == 1
     assert "2 known" in widget._status.text()
 
 
