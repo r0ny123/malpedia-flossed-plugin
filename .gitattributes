@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.png binary
+# HCLI also indexes GitHub's source archives, and only the attached IDA ZIP may match
+malpedia_flossed_plugin/ida/ida-plugin.json export-ignore
+docs/ export-ignore
+scripts/ export-ignore
+tests/ export-ignore

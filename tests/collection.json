@@ -1,0 +1,103 @@
+{
+ "FIXME": {
+  "encodings": [
+   "ASCII"
+  ],
+  "families": [
+   "win.kins",
+   "win.vmzeus",
+   "win.zeus_sphinx",
+   "win.citadel",
+   "win.ice_ix",
+   "win.murofet",
+   "win.zeus"
+  ],
+  "family_count": 7,
+  "methods": [
+   "static"
+  ],
+  "string": "FIXME",
+  "tags": []
+ },
+ "PRAGMA foreign_keys=OFF;": {
+  "encodings": [
+   "ASCII"
+  ],
+  "families": [
+   "win.citadel",
+   "win.dtrack"
+  ],
+  "family_count": 2,
+  "methods": [
+   "static"
+  ],
+  "string": "PRAGMA foreign_keys=OFF;",
+  "tags": []
+ },
+ "Mozilla/4.0 (compatible; MSIE 6.0; Win32)": {
+  "encodings": [
+   "ASCII"
+  ],
+  "families": [
+   "win.httpdropper",
+   "win.http_troy",
+   "win.cohhoc",
+   "win.concealment_troy",
+   "win.deputydog",
+   "win.zeus",
+   "win.evilbunny"
+  ],
+  "family_count": 7,
+  "methods": [
+   "static"
+  ],
+  "string": "Mozilla/4.0 (compatible; MSIE 6.0; Win32)",
+  "tags": [
+   "user-agent"
+  ]
+ },
+ "WebM Project VP8 Encoder v0.9.7-p1": {
+  "encodings": [
+   "ASCII"
+  ],
+  "families": [
+   "win.citadel"
+  ],
+  "family_count": 1,
+  "methods": [
+   "static"
+  ],
+  "string": "WebM Project VP8 Encoder v0.9.7-p1",
+  "tags": []
+ },
+ "PR_OpenTCPSocket": {
+  "encodings": [
+   "ASCII"
+  ],
+  "families": [
+   "win.kins",
+   "win.vmzeus",
+   "win.neutrino",
+   "win.trickbot",
+   "win.ramnit",
+   "win.zeus_sphinx",
+   "win.citadel",
+   "win.ice_ix",
+   "win.murofet",
+   "win.gameover_dga",
+   "win.simda",
+   "win.spyeye",
+   "win.unidentified_069",
+   "win.zeus_action",
+   "win.zeus",
+   "win.gspy"
+  ],
+  "family_count": 16,
+  "methods": [
+   "static",
+   "decoded"
+  ],
+  "string": "PR_OpenTCPSocket",
+  "tags": []
+ }
+}
