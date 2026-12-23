@@ -1,0 +1,33 @@
+from ..core.config import PRIVACY_NOTICE
+from ..core.lookup import LookupFailed
+from ..core.strings import analyze, rank_families, select
+from .backend import GhidraBackend
+from .config import load
+from .table import show
+
+TITLE = "Malpedia FLOSSed"
+
+
+def run(script) -> None:
+    """Runs on the script's own thread, so Ghidra stays usable during the lookup."""
+    program = script.getCurrentProgram()
+    if program is None:
+        script.popup("Open a program first.")
+        return
+    config, options = load(script.getState().getTool())
+    if config.uses_public_service and not config.auto_analyze:
+        if not script.askYesNo(TITLE, PRIVACY_NOTICE + "\n\nContinue?"):
+            return
+    script.getMonitor().setMessage(f"Looking up strings at {config.service_url}")
+    backend = GhidraBackend(program)
+    try:
+        rows = analyze(backend.Strings(), config)
+    except LookupFailed as error:
+        script.popup(str(error))
+        return
+    known = sum(row.match is not None for row in rows)
+    shown = select(rows, options)
+    script.println(f"{len(shown)} shown, {known} known, {len(rows)} strings in total")
+    for entry in rank_families(rows)[:20]:
+        script.println(f"{entry.score:>11.2f}  {entry.family} ({entry.strings} strings)")
+    show(script.createTableChooserDialog(TITLE, None), shown, backend.addresses)
