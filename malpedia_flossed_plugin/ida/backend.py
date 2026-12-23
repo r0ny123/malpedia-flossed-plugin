@@ -15,7 +15,7 @@ is_synthetic = getattr(
 
 
 class IdaBackend:
-    def Strings(self) -> list[tuple[int, str, str]]:
+    def Strings(self, is_cancelled=None) -> list[tuple[int, str, str]]:
         """Collect C and UTF-16 strings; IDA's own defaults leave UTF-16 out."""
         options = ida_strlist.get_strlist_options()
         saved = list(options.strtypes), options.minlen

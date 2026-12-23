@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import chain
 from typing import NamedTuple
@@ -79,12 +79,16 @@ def color(row: Row) -> tuple[int, int, int]:
     return next((rgb for limit, rgb in COLORS if row.family_count <= limit), COMMON_COLOR)
 
 
-def analyze(strings: Iterable[tuple[int, str, str]], config: FlossedConfig) -> list[Row]:
+def analyze(
+    strings: Iterable[tuple[int, str, str]],
+    config: FlossedConfig,
+    is_cancelled: Callable[[], bool] = lambda: False,
+) -> list[Row]:
     """Look up (address, type, text) tuples and return them by address."""
     strings = sorted(strings)
     texts = {text: is_valid(text) for _, _, text in strings}
     valid = [text for text in texts if texts[text]]
-    matches = look_up(valid, config.service_url, config.request_timeout)
+    matches = look_up(valid, config.service_url, config.request_timeout, is_cancelled)
     with paused_gc():
         verdicts = {}
         for text, valid_text in texts.items():

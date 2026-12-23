@@ -2,8 +2,10 @@ import csv
 import gzip
 import threading
 import time
+import tracemalloc
 from itertools import chain
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.request import HTTPSHandler
 
 import pytest
@@ -55,14 +57,12 @@ def test_compressed_answers(service, monkeypatch):
     with pytest.raises(LookupFailed):
         look_up(["FIXME"], service.url, 5)
     monkeypatch.setattr(lookup, "MAX_RESPONSE", 10_000)
-    service.failures = [(200, headers, gzip.compress(b" " * 1_000_000))]
+    service.failures = [(200, headers, gzip.compress(b" " * 5_000_000))]
+    tracemalloc.start()
     with pytest.raises(LookupFailed, match="too large"):
         look_up(["FIXME"], service.url, 5)
-
-
-def test_a_field_over_the_csv_limit_is_left_out(service):
-    assert set(look_up(["A" * (lookup.MAX_FIELD + 1), "FIXME"], service.url, 5)) == {"FIXME"}
-    assert service.requests == ['"FIXME"']
+    assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    tracemalloc.stop()
 
 
 def test_a_smaller_body_limit_halves_the_batch(service):
@@ -148,22 +148,83 @@ def test_a_malformed_address_is_reported():
         look_up(["FIXME"], "http://[::1/api/query", 5)
 
 
-def test_the_first_error_ends_the_lookup(service, monkeypatch):
+@pytest.fixture
+def held(monkeypatch):
+    """Requests wait until the test releases them and joins their threads."""
     monkeypatch.setattr(lookup, "MIN_BATCH", 1)
-    release = threading.Event()
+    monkeypatch.setattr(lookup, "MAX_BATCH", 1)
+    release, before = threading.Event(), set(threading.enumerate())
+    held = SimpleNamespace(sent=[], on_send=lambda body: None, answer=None)
 
-    def query(batch, *arguments):
-        if "0" in batch:
-            raise LookupFailed("refused")
+    def send(body, *arguments):
+        held.sent.append(body)
+        held.on_send(body)
         release.wait(5)
-        return {}
+        return held.answer()
 
-    monkeypatch.setattr(lookup, "_query", query)
+    def finish():
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(5)
+
+    held.answer = lambda: b'{"data": [{"matched": false}]}'
+    held.finish = finish
+    monkeypatch.setattr(lookup, "_send", send)
+    return held
+
+
+def test_the_first_error_ends_the_lookup(held):
+    def refuse(body):
+        if body == b'"0"':
+            raise OSError("refused")
+
+    held.on_send = refuse
     start = time.monotonic()
     with pytest.raises(LookupFailed, match="refused"):
-        look_up([str(number) for number in range(50)], service.url, 5)
+        look_up([str(number) for number in range(50)], "http://service", 5)
     assert time.monotonic() - start < 2
-    release.set()
+    held.finish()
+    assert len(held.sent) <= lookup.CONNECTIONS
+
+
+def test_a_cancelled_lookup_ends_and_sends_no_more(held):
+    start = time.monotonic()
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up([str(number) for number in range(50)], "http://service", 5, lambda: bool(held.sent))
+    assert time.monotonic() - start < 2
+    held.finish()
+    assert len(held.sent) <= lookup.CONNECTIONS
+
+
+def test_a_cancelled_lookup_does_not_halve_a_refused_batch(held, monkeypatch):
+    def refuse():
+        raise HTTPError("http://service", 413, "", {}, None)
+
+    monkeypatch.setattr(lookup, "MAX_BATCH", 5000)
+    monkeypatch.setattr(lookup, "MIN_BATCH", 5000)
+    held.answer = refuse
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up([str(number) for number in range(50)], "http://service", 5, lambda: bool(held.sent))
+    held.finish()
+    assert len(held.sent) == 1
+
+
+def test_cancelling_ends_the_wait_for_a_rate_limit(service, monkeypatch):
+    service.failures = [(429, {"Retry-After": "1"}, b"")]
+    before = set(threading.enumerate())
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up(["FIXME"], service.url, 5, lambda: bool(service.requests))
+    for thread in set(threading.enumerate()) - before:
+        if "work" in thread.name:
+            thread.join(5)
+            assert not thread.is_alive()
+    assert len(service.requests) == 1
+
+
+def test_nothing_is_sent_after_cancelling(service):
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up(["FIXME"], service.url, 5, lambda: True)
+    assert not service.requests
 
 
 def test_macos_gets_certificates(monkeypatch, tmp_path):

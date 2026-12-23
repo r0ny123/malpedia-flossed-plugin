@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 
 import pytest
@@ -6,10 +7,12 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+import shiboken6  # noqa: E402
 from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from malpedia_flossed_plugin.core import lookup  # noqa: E402
 from malpedia_flossed_plugin.core.config import FlossedConfig  # noqa: E402
 from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget  # noqa: E402
 
@@ -18,7 +21,7 @@ class Backend:
     def __init__(self):
         self.jumps = []
 
-    def Strings(self):
+    def Strings(self, is_cancelled=None):
         yield 0x1000, "ASCII", "FIXME"
         yield 0x2000, "ASCII", "PRAGMA foreign_keys=OFF;"
         yield 0x3000, "UTF-8", "ünïcode\n"
@@ -85,8 +88,47 @@ def test_a_failed_lookup_is_shown(widget, service):
     assert "429" in widget._status.text()
 
 
+def test_cancel(widget, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(lookup, "_send", lambda *arguments: release.wait(5))
+    assert not widget._cancel.isEnabled()
+    widget.analyze()
+    assert widget._cancel.isEnabled() and not widget._analyze.isEnabled()
+    widget._cancel.trigger()
+    wait_until(widget._analyze.isEnabled)
+    release.set()
+    assert not widget._cancel.isEnabled()
+    assert widget._status.text() == "Cancelled"
+    assert widget._model.rowCount() == 2
+
+
+def test_a_double_click_starts_one_lookup(widget, service):
+    widget.resize(700, 500)
+    widget.show()
+    service.requests.clear()
+    toolbar = widget.findChild(QtWidgets.QToolBar)
+    place = toolbar.widgetForAction(widget._analyze).geometry().center()
+    for _ in range(2):
+        QTest.mouseClick(toolbar.childAt(place), Qt.MouseButton.LeftButton)
+        QTest.qWait(20)
+    wait_until(widget._analyze.isEnabled)
+    assert len(service.requests) == 1
+    assert "2 known" in widget._status.text()
+
+
+def test_closing_the_panel_cancels(application, config):
+    asked = []
+    backend = Backend()
+    backend.Strings = lambda is_cancelled: asked.append(is_cancelled) or []
+    widget = FlossedWidget(backend, config, lambda: None)
+    widget.analyze()
+    assert not asked[0]()
+    shiboken6.delete(widget)
+    assert asked[0]()
+
+
 def test_only_one_lookup_runs_and_any_error_ends_it(widget):
-    widget._backend.Strings = lambda: iter([None])
+    widget._backend.Strings = lambda is_cancelled: iter([None])
     widget.analyze()
     assert not widget._analyze.isEnabled()
     wait_until(widget._analyze.isEnabled)
@@ -153,7 +195,7 @@ def test_details_follow_the_table(widget):
 
 
 def test_a_long_string_does_not_block(widget):
-    row = widget._model.rows[0]._replace(text="4d5a" * 100_000, match=None)
+    row = widget._model.rows[0]._replace(text="4d5a" * 1_000_000, match=None)
     widget._details.resize(600, 200)
     widget.show()
     widget._model.set_rows([row, row._replace(text="short")])
@@ -161,9 +203,7 @@ def test_a_long_string_does_not_block(widget):
     widget._table.selectRow(0)
     widget._details.grab()
     widget._table.selectRow(1)
-    assert time.monotonic() - start < 3
-    wrap = widget._details.wordWrapMode()
-    assert wrap == wrap.WrapAtWordBoundaryOrAnywhere
+    assert time.monotonic() - start < 1
 
 
 @pytest.mark.parametrize("host_has_the_shortcut", [False, True])

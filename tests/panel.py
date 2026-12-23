@@ -22,7 +22,8 @@ def check(show, cursor) -> None:
     show()
     wait_until(lambda: panels())
     panel = panels()[0]
-    analyze(panel)
+    assert panel._config.service_url == "http://127.0.0.1:9/", "the settings are not used"
+    analyze(panel, "FLOSSED_SERVICE")
     wait_until(panel._analyze.isEnabled)
     rows = {row.text: row for row in panel._rows}
     assert rows["FIXME"].match and rows["PRAGMA foreign_keys=OFF;"].match, panel._status.text()
@@ -33,10 +34,17 @@ def check(show, cursor) -> None:
     panel._jump()
     wait_until(lambda: cursor() == rows["FIXME"].address)
 
+    analyze(panel, "FLOSSED_STUCK")
+    wait_until(panel._cancel.isEnabled)
+    panel._cancel.trigger()
+    wait_until(panel._analyze.isEnabled, seconds=5)
+    assert panel._status.text() == "Cancelled"
+    assert [row.text for row in panel._model.rows] == texts
 
-def analyze(panel) -> None:
+
+def analyze(panel, variable: str) -> None:
     settings = {
-        "service_url": os.environ["FLOSSED_SERVICE"],
+        "service_url": os.environ[variable],
         "request_timeout": "60",
         "auto_analyze": False,
     }

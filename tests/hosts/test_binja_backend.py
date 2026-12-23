@@ -50,12 +50,18 @@ def backend(monkeypatch):
 
 
 def test_strings(backend):
-    assert list(backend(View()).Strings()) == [
+    assert list(backend(View()).Strings(lambda: False)) == [
         (BASE, "ASCII", "first"),
         (BASE + 6, "UTF-16", "wide"),
         (BASE + 14, "UTF-8", "ünï"),
         (BASE + 2, "derived", "stacked"),
     ]
+
+
+def test_the_wait_for_the_analysis_can_be_cancelled(backend, monkeypatch):
+    monkeypatch.setattr(View, "analysis_info", SimpleNamespace(state="analyzing"))
+    answers = iter([False, True])
+    assert list(backend(View()).Strings(lambda: next(answers))) == []
 
 
 def test_data_opens_in_the_linear_view_if_the_graph_cannot_show_it(backend):

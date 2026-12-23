@@ -68,7 +68,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install "$(grep '^ida-hcli==' requirements-dev.txt)" "$(grep '^pytest==' requirements-dev.txt)"
+          pip-version: "26.3.1"
+      # a week is time to notice a malicious release of a dependency
+      - run: pip install --uploaded-prior-to P7D "$(grep '^ida-hcli==' requirements-dev.txt)" "$(grep '^pytest==' requirements-dev.txt)"
       - name: Install the libraries that IDA needs
         run: |
           sudo apt-get update

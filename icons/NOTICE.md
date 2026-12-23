@@ -5,9 +5,9 @@ a string listing that finds malware, drawn as a bug.
 
 ## Lucide
 
-`satellite_dish.png`, `settings.png` and `eye.png` are the Lucide icons `satellite-dish`,
-`settings-2` and `eye` (lucide-static 1.52.0, <https://lucide.dev>), rendered to 48 px as in
-[mcrit-plugin](https://github.com/familiary/mcrit-plugin).
+`satellite_dish.png`, `circle_x.png`, `settings.png` and `eye.png` are the Lucide icons
+`satellite-dish`, `circle-x`, `settings-2` and `eye` (lucide-static 1.52.0, <https://lucide.dev>),
+rendered to 48 px as in [mcrit-plugin](https://github.com/familiary/mcrit-plugin).
 
 ```text
 ISC License

@@ -85,30 +85,50 @@ def cells(dialog, count):
     ]
 
 
+def script_of(tool, program, dialog, is_cancelled=lambda: False):
+    printed, ended = [], []
+    return SimpleNamespace(
+        getCurrentProgram=lambda: program,
+        getState=lambda: SimpleNamespace(getTool=lambda: tool),
+        getMonitor=lambda: SimpleNamespace(setMessage=printed.append, isCancelled=is_cancelled),
+        end=ended.append,
+        println=printed.append,
+        popup=printed.append,
+        createTableChooserDialog=lambda title, executor: dialog,
+        printed=printed,
+        ended=ended,
+    )
+
+
 def test_script(tool, program, dialog, service):
     from malpedia_flossed_plugin.ghidra.config import CATEGORY
     from malpedia_flossed_plugin.ghidra.run import run
 
-    printed = []
-    script = SimpleNamespace(
-        getCurrentProgram=lambda: program,
-        getState=lambda: SimpleNamespace(getTool=lambda: tool),
-        getMonitor=lambda: SimpleNamespace(setMessage=printed.append, isCancelled=lambda: False),
-        end=lambda commit: None,
-        println=printed.append,
-        popup=printed.append,
-        createTableChooserDialog=lambda title, executor: dialog,
-    )
+    script = script_of(tool, program, dialog)
     options = tool.getOptions(CATEGORY)
     options.setString("Service URL", service.url)
     options.setBoolean("Show duplicates", True)
     run(script)
-    assert "3 shown, 3 known, 3 strings in total" in printed
+    assert script.ended == [True]
+    assert "3 shown, 3 known, 3 strings in total" in script.printed
     rows = cells(dialog, 3)
     assert [row["String"] for row in rows] == ["FIXME"] * 3
     assert {row["Location"] for row in rows} == {"00001000", "00001010", "00001020"}
     assert "win.zeus" in rows[0]["Family names"]
     assert service.requests == ['"FIXME"']
+
+
+def test_cancel(tool, program, stuck):
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY
+    from malpedia_flossed_plugin.ghidra.run import run
+
+    address = f"http://127.0.0.1:{stuck.getsockname()[1]}/"
+    tool.getOptions(CATEGORY).setString("Service URL", address)
+    end = time.monotonic() + 1
+    script = script_of(tool, program, None, lambda: time.monotonic() > end)
+    run(script)
+    assert time.monotonic() < end + 3
+    assert script.printed == [f"Looking up strings at {address}"]
 
 
 def test_every_column_sorts(program, dialog):

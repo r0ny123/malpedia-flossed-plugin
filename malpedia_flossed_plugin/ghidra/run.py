@@ -21,12 +21,14 @@ def run(script) -> None:
     script.getMonitor().setMessage(f"Looking up strings at {config.service_url}")
     script.end(True)  # the script's transaction would block saving and undoing
     backend = GhidraBackend(program)
+    is_cancelled = script.getMonitor().isCancelled
     try:
-        rows = analyze(backend.Strings(), config)
+        rows = analyze(backend.Strings(), config, is_cancelled)
     except LookupFailed as error:
-        script.popup(str(error))
+        if not is_cancelled():
+            script.popup(str(error))
         return
-    if script.getMonitor().isCancelled():
+    if is_cancelled():
         return
     known = sum(row.match is not None for row in rows)
     shown = select(rows, options)

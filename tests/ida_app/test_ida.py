@@ -10,7 +10,7 @@ if "IDA_INSTALL_DIR" not in os.environ:
     pytest.skip("IDA_INSTALL_DIR is not set", allow_module_level=True)
 
 
-def test_panel(tmp_path, service):
+def test_panel(tmp_path, service, stuck):
     ida = Path(os.environ["IDA_INSTALL_DIR"], "ida")
     driver = Path(__file__).with_name("driver.py")
-    tool.start([ida, "-A", f"-S{driver}"], tmp_path, service)
+    tool.start([ida, "-A", f"-S{driver}"], tmp_path, service, stuck)

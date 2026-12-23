@@ -1,5 +1,5 @@
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from binaryninja import AnalysisState, BinaryView, StringType
 
@@ -16,9 +16,11 @@ class BinjaBackend:
     def __init__(self, view: BinaryView):
         self._view = view
 
-    def Strings(self) -> Iterator[tuple[int, str, str]]:
+    def Strings(self, is_cancelled: Callable[[], bool]) -> Iterator[tuple[int, str, str]]:
         view = self._view
         while view.analysis_info.state not in (AnalysisState.IdleState, AnalysisState.HoldState):
+            if is_cancelled():
+                return
             time.sleep(0.2)
         # a read takes longer than everything else about a string, so neighbours share one
         chunk, base = b"", 0

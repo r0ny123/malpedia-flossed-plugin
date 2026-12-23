@@ -5,9 +5,8 @@ import json
 import ssl
 import sys
 import threading
-import time
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from functools import cache
 from http.client import HTTPException
@@ -56,29 +55,42 @@ def paused_gc() -> Iterator[None]:
                 gc.enable()
 
 
-def look_up(strings: Iterable[str], url: str, timeout: float) -> dict[str, Match]:
+def look_up(
+    strings: Iterable[str],
+    url: str,
+    timeout: float,
+    is_cancelled: Callable[[], bool] = lambda: False,
+) -> dict[str, Match]:
     """Return the matches of the strings, all different, that the collection contains."""
     if not url.lower().startswith(("http://", "https://")):
         raise LookupFailed(f"The service URL must start with http:// or https://, not {url!r}.")
-    batches = _batches([string for string in strings if len(string) <= MAX_FIELD])
+    batches = _batches(list(strings))
     matches: dict[str, Match] = {}
     errors = []
     pending = iter(batches)
+    stop = threading.Event()
+
+    def check():
+        if is_cancelled():
+            stop.set()
+            raise LookupFailed("Cancelled")
 
     def work():
         try:
             for batch, fields in pending:
-                matches.update(_query(batch, fields, url, timeout))
+                matches.update(_query(batch, fields, url, timeout, stop))
         except Exception as error:
             errors.append(error)
-            batches.clear()  # ends the other threads
+            stop.set()
 
     # daemons, because a host that quits must not wait for the network
     threads = [threading.Thread(target=work, daemon=True) for _ in batches[:CONNECTIONS]]
+    check()
     for thread in threads:
         thread.start()
     for thread in threads:
         while thread.is_alive() and not errors:
+            check()
             thread.join(0.1)
     if errors:
         raise errors[0]
@@ -97,14 +109,16 @@ def _batches(strings: list[str]) -> list[tuple[list[str], list[str]]]:
     return batches
 
 
-def _query(batch: list[str], fields: list[str], url: str, timeout: float) -> dict[str, Match]:
+def _query(
+    batch: list[str], fields: list[str], url: str, timeout: float, stop: threading.Event
+) -> dict[str, Match]:
     try:
-        content = _post(",".join(fields).encode("ascii"), url, timeout)
+        content = _post(",".join(fields).encode("ascii"), url, timeout, stop)
     except HTTPError as error:
         if error.code == 413 and len(batch) > 1:
             middle = len(batch) // 2
-            first = _query(batch[:middle], fields[:middle], url, timeout)
-            return first | _query(batch[middle:], fields[middle:], url, timeout)
+            first = _query(batch[:middle], fields[:middle], url, timeout, stop)
+            return first | _query(batch[middle:], fields[middle:], url, timeout, stop)
         raise LookupFailed(_explain(error)) from error
     except (OSError, HTTPException, ValueError, zlib.error) as error:
         reason = getattr(error, "reason", None) or error
@@ -121,7 +135,9 @@ def _query(batch: list[str], fields: list[str], url: str, timeout: float) -> dic
         raise LookupFailed(f"{url} did not answer like a malpedia-flossed service.") from error
 
 
-def _post(body: bytes, url: str, timeout: float) -> bytes:
+def _post(body: bytes, url: str, timeout: float, stop: threading.Event) -> bytes:
+    if stop.is_set():
+        raise LookupFailed("Cancelled")
     try:
         return _send(body, url, timeout)
     except HTTPError as error:
@@ -130,7 +146,8 @@ def _post(body: bytes, url: str, timeout: float) -> bytes:
         wait = _retry_after(error)
     with _turn:
         for attempt in range(1, ATTEMPTS + 1):
-            time.sleep(wait)
+            if stop.wait(wait):
+                raise LookupFailed("Cancelled")
             try:
                 return _send(body, url, timeout)
             except HTTPError as error:

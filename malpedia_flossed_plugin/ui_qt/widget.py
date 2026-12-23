@@ -28,7 +28,6 @@ from PySide6.QtGui import (
     QPainter,
     QPalette,
     QPixmap,
-    QTextOption,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -67,12 +66,12 @@ from ..core.strings import (
 TITLE = "Malpedia FLOSSed"
 ICON_SIZE = QSize(20, 20)
 MAX_RANKED = 100
-MAX_WORD = 5000
+MAX_SHOWN = 20_000
 TINT_OPACITY = 90
 
 
 class Backend(Protocol):
-    def Strings(self) -> Iterable[tuple[int, str, str]]:
+    def Strings(self, is_cancelled: Callable[[], bool]) -> Iterable[tuple[int, str, str]]:
         """Address, type and text. A generator is consumed on a worker thread."""
 
     def jump_to(self, address: int) -> None: ...
@@ -81,6 +80,10 @@ class Backend(Protocol):
 class Task(QObject):
     done = Signal(object)
     failed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.cancelled = threading.Event()
 
     def start(self, function: Callable, *arguments) -> None:
         def run():
@@ -94,8 +97,10 @@ class Task(QObject):
         threading.Thread(target=run, daemon=True).start()
 
 
-def _analyze_and_rank(strings, config: FlossedConfig) -> tuple[list[Row], list[FamilyScore]]:
-    rows = analyze(strings, config)
+def _analyze_and_rank(
+    strings, config: FlossedConfig, is_cancelled: Callable[[], bool]
+) -> tuple[list[Row], list[FamilyScore]]:
+    rows = analyze(strings, config, is_cancelled)
     return rows, rank_families(rows)
 
 
@@ -176,6 +181,9 @@ class FlossedWidget(QWidget):
         self._analyze = QAction("Analyze", self)
         self._analyze.setToolTip("Look up the strings of this binary")
         self._analyze.triggered.connect(self.analyze)
+        self._cancel = QAction("Cancel", self, enabled=False)
+        self._cancel.setToolTip("Stop the lookup")
+        self._cancel.triggered.connect(self._cancel_lookup)
         settings = QAction("Settings", self)
         settings.setToolTip(f"{TITLE} settings")
         settings.triggered.connect(lambda: open_settings())
@@ -201,6 +209,7 @@ class FlossedWidget(QWidget):
             action.toggled.connect(self._refresh)
         toolbar = QToolBar(iconSize=ICON_SIZE)
         toolbar.addAction(self._analyze)
+        toolbar.addAction(self._cancel)
         toolbar.addWidget(show)
         toolbar.addAction(settings)
         for button in (toolbar.widgetForAction(self._analyze), show):
@@ -210,6 +219,7 @@ class FlossedWidget(QWidget):
         filters.addWidget(self._score)
         self._icons = {
             self._analyze: "satellite_dish.png",
+            self._cancel: "circle_x.png",
             show: "eye.png",
             settings: "settings.png",
         }
@@ -286,13 +296,14 @@ class FlossedWidget(QWidget):
             target.setIcon(QIcon(pixmap))
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        # Binary Ninja's own Ctrl-C would run instead, or neither
-        kinds = (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
-        if event.type() in kinds and event.matches(QKeySequence.StandardKey.Copy):
-            if event.type() == QEvent.Type.ShortcutOverride:
+        keys = QKeySequence.StandardKey
+        if event.type() == QEvent.Type.ShortcutOverride:
+            # Binary Ninja's own action for the shortcut would run instead, or neither
+            if event.matches(keys.Copy) or event.matches(keys.SelectAll):
                 event.accept()
                 return True
-            if watched is self._table:
+        elif event.type() == QEvent.Type.KeyPress:
+            if watched is self._table and event.matches(keys.Copy):
                 self._copy()
                 return True
         return super().eventFilter(watched, event)
@@ -307,13 +318,22 @@ class FlossedWidget(QWidget):
     def analyze(self) -> None:
         if not self._may_send():
             return
-        strings = self._backend.Strings()
-        self._analyze.setEnabled(False)
-        self._status.setText(f"Looking up strings at {self._config.service_url}")
         task = self._task = Task()
+        strings = self._backend.Strings(task.cancelled.is_set)
+        self._set_running(True)
+        self._status.setText(f"Looking up strings at {self._config.service_url}")
+        self.destroyed.connect(task.cancelled.set)
         task.done.connect(self._show_results)
         task.failed.connect(self._show_error)
-        task.start(_analyze_and_rank, strings, self._config)
+        task.start(_analyze_and_rank, strings, self._config, task.cancelled.is_set)
+
+    def _cancel_lookup(self) -> None:
+        self._cancel.setEnabled(False)
+        self._task.cancelled.set()
+
+    def _set_running(self, running: bool) -> None:
+        self._analyze.setEnabled(not running)
+        self._cancel.setEnabled(running)
 
     def _may_send(self) -> bool:
         if not self._informed and self._config.uses_public_service:
@@ -324,11 +344,11 @@ class FlossedWidget(QWidget):
         return True
 
     def _show_error(self, message: str) -> None:
-        self._analyze.setEnabled(True)
+        self._set_running(False)
         self._status.setText(message)
 
     def _show_results(self, results: tuple[list[Row], list[FamilyScore]]) -> None:
-        self._analyze.setEnabled(True)
+        self._set_running(False)
         self._rows, ranking = results
         self._known = sum(row.match is not None for row in self._rows)
         self._families.clear()
@@ -371,7 +391,11 @@ class FlossedWidget(QWidget):
         if row is None:
             self._details.clear()
             return
-        lines = [printable(row.text), ""]
+        text = printable(row.text[: MAX_SHOWN + 1])
+        if len(text) > MAX_SHOWN:
+            # finding the line breaks of a longer text takes Qt many seconds
+            text = text[:MAX_SHOWN] + " …"
+        lines = [text, ""]
         if row.match:
             lines += [
                 f"Tags: {', '.join(sorted(row.match.tags)) or 'none'}",
@@ -380,12 +404,4 @@ class FlossedWidget(QWidget):
             ]
         else:
             lines.append("Not in the collection" if row.valid else "Too long or not plain ASCII")
-        text = "\n".join(lines)
-        # finding a place to break takes Qt many seconds in a long string without blanks
-        unbroken = max(map(len, text.split())) > MAX_WORD
-        wrap = QTextOption.WrapMode
-        self._details.clear()
-        self._details.setWordWrapMode(
-            wrap.WrapAnywhere if unbroken else wrap.WrapAtWordBoundaryOrAnywhere
-        )
-        self._details.setPlainText(text)
+        self._details.setPlainText("\n".join(lines))

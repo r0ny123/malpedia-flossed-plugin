@@ -28,7 +28,8 @@ The plugin moves here from
 ### Changed
 
 - The lookup runs in the background, and no longer needs the `requests` package. The strings of
-  larger files go out in up to six requests at a time, and compressed answers are accepted.
+  larger files go out in up to six requests at a time, compressed answers are accepted, and a lookup
+  can be cancelled.
 - The family overview and the details of a string appear in the panel instead of the console.
 - "Show invalid strings" shows them whatever the minimum score is.
 - IDA: needs 9.2 or newer, and installs with HCLI.

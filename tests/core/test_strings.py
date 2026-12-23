@@ -1,6 +1,6 @@
 import pytest
 
-from malpedia_flossed_plugin.core.lookup import Match
+from malpedia_flossed_plugin.core.lookup import MAX_FIELD, Match
 from malpedia_flossed_plugin.core.strings import (
     COMMON_COLOR,
     INVALID_COLOR,
@@ -43,6 +43,12 @@ def test_only_valid_strings_are_sent_once(rows, service):
     assert len(service.requests) == 1
     assert service.requests[0].count("FIXME") == 1
     assert "code" not in service.requests[0]
+
+
+def test_a_string_over_the_limit_of_the_service_is_not_sent(config, service):
+    rows = analyze([(0, "ASCII", "A" * (MAX_FIELD + 1)), (1, "ASCII", "FIXME")], config)
+    assert [row.valid for row in rows] == [False, True]
+    assert service.requests == ['"FIXME"']
 
 
 def test_filters(rows):

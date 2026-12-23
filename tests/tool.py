@@ -12,7 +12,7 @@ int main(void) { return first[0] + second[0]; }
 """
 
 
-def start(command, folder, service, **environment):
+def start(command, folder, service, stuck, **environment):
     """Runs in pytest: starts the tool with a small program and fails unless the panel passes."""
     program = folder / "program"
     compiler = ["cc", "-x", "c", "-", "-o", program]
@@ -24,6 +24,7 @@ def start(command, folder, service, **environment):
         "QT_QPA_PLATFORM": "xcb",
         "FLOSSED_REPORT": str(report),
         "FLOSSED_SERVICE": service.url,
+        "FLOSSED_STUCK": f"http://127.0.0.1:{stuck.getsockname()[1]}/",
         "FLOSSED_TESTS": str(Path(__file__).parent),
         **environment,
     }
