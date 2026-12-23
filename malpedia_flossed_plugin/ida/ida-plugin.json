@@ -1,0 +1,61 @@
+{
+  "IDAMetadataDescriptorVersion": 1,
+  "plugin": {
+    "name": "malpedia-flossed",
+    "version": "1.0.0",
+    "entryPoint": "ida_malpedia_flossed.py",
+    "idaVersions": ">=9.2",
+    "description": "Shows which malware families share the strings of a binary. The strings are sent to the configured Malpedia FLOSSed service, strings.malpedia.io by default.",
+    "license": "MIT",
+    "categories": [
+      "malware-analysis",
+      "integration-with-third-parties-interoperability"
+    ],
+    "keywords": [
+      "malpedia",
+      "floss",
+      "strings",
+      "malware-analysis"
+    ],
+    "pythonDependencies": [
+      "ida-settings"
+    ],
+    "urls": {
+      "repository": "https://github.com/malpedia/malpedia-flossed-plugin"
+    },
+    "authors": [
+      {
+        "name": "Daniel Plohmann",
+        "email": "daniel.plohmann@fkie.fraunhofer.de"
+      }
+    ],
+    "settings": [
+      {
+        "key": "service_url",
+        "type": "string",
+        "required": false,
+        "default": "https://strings.malpedia.io/api/query",
+        "name": "Service URL",
+        "documentation": "Malpedia FLOSSed web service that the strings of the binary are sent to."
+      },
+      {
+        "key": "request_timeout",
+        "type": "string",
+        "required": false,
+        "default": "30",
+        "name": "Request timeout (seconds)",
+        "documentation": "How long to wait for the service.",
+        "prompt": false
+      },
+      {
+        "key": "auto_analyze",
+        "type": "boolean",
+        "required": false,
+        "default": false,
+        "name": "Analyze on open",
+        "documentation": "Send the strings to the service as soon as the panel opens, without asking first.",
+        "prompt": false
+      }
+    ]
+  }
+}
