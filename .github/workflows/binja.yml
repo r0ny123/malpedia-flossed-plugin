@@ -32,7 +32,7 @@ concurrency:
 jobs:
   binja:
     name: Binary Ninja (${{ github.event_name == 'schedule' && 'dev' || 'stable' }})
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
     environment: binaryninja
     runs-on: ubuntu-latest
     timeout-minutes: 15

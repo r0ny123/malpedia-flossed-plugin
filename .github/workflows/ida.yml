@@ -28,7 +28,7 @@ concurrency:
 jobs:
   ida:
     name: IDA ${{ matrix.version }}
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
     environment: ida
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -58,14 +58,16 @@ jobs:
           HCLI_API_KEY: ${{ secrets.HCLI_API_KEY }}
           VERSION: ${{ matrix.version }}
           # set by the owner of the license, who accepts https://hex-rays.com/eula with it
-          EULA: ${{ vars.IDA_ACCEPT_EULA == 'true' && '--accept-eula' || '--no-accept-eula' }}
+          ACCEPTED: ${{ vars.IDA_ACCEPT_EULA }}
         # the output names the license and its owner
         run: |
+          [ "${ACCEPTED}" = true ] ||
+            { echo "::error::To accept https://hex-rays.com/eula, set the variable IDA_ACCEPT_EULA to true."; exit 1; }
           hcli license get --type IDAPRO --all --output-dir licenses > /dev/null 2>&1 ||
             { echo "::error::HCLI could not get the license."; exit 1; }
           license=(licenses/idapro_*.hexlic)
           license="${license[0]#licenses/idapro_}"
-          hcli ida install --yes "${EULA}" --set-default \
+          hcli ida install --yes --accept-eula --set-default \
             --download-id "ida-pro:${VERSION}:x64linux" --license-id "${license%.hexlic}" \
             --install-dir "${RUNNER_TEMP}/ida" > /dev/null 2>&1 ||
             { echo "::error::HCLI could not install IDA."; exit 1; }
