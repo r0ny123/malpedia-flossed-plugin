@@ -1,0 +1,31 @@
+{
+  "pluginmetadataversion": 2,
+  "name": "Malpedia FLOSSed",
+  "type": [
+    "ui",
+    "helper"
+  ],
+  "api": [
+    "python3"
+  ],
+  "description": "Shows which malware families share the strings of a binary, using the Malpedia FLOSSed web service.",
+  "longdescription": "Looks up the strings of the open binary in Malpedia FLOSSed, a collection of 5.6 million strings from more than 2,000 malware families.\n\n- See which families share a string, how rare it is and how it is tagged\n- Rank the families by the strings they share with the binary\n- Hide potential trash strings and duplicates\n\nThe strings are sent to strings.malpedia.io, or to your own service if you set its address under Settings > Malpedia FLOSSed.",
+  "license": {
+    "name": "MIT",
+    "text": "Copyright (c) 2024-2026 Daniel Plohmann, r0ny123\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
+  },
+  "platforms": [
+    "Darwin",
+    "Linux",
+    "Windows"
+  ],
+  "installinstructions": {
+    "Darwin": "",
+    "Linux": "",
+    "Windows": ""
+  },
+  "dependencies": {},
+  "version": "1.0.0",
+  "author": "Daniel Plohmann",
+  "minimumbinaryninjaversion": 10601
+}
