@@ -1,0 +1,19 @@
+name: Feature request
+description: Propose a change to the plugins.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is missing?
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What do you have in mind?
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options: [All, IDA, Binary Ninja, Ghidra]
+    validations: { required: true }

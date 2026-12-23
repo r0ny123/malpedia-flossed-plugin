@@ -1,0 +1,34 @@
+# Adapted from mcrit-plugin (https://github.com/familiary/mcrit-plugin) by r0ny123.
+name: Changelog
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changelog-entry:
+    name: Changelog entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # not a job-level `if`: a skipped job reports neither passing nor failing
+      - name: Require an entry for changes to shipped files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXEMPT: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') || github.event.pull_request.user.login == 'dependabot[bot]' }}
+        run: |
+          set -euo pipefail
+          [ "${EXEMPT}" = "true" ] && exit 0
+          changed="$(gh api --paginate "repos/${REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+          if grep -qE '^(malpedia_flossed_plugin|ghidra_scripts|icons)/|^(plugin\.json|__init__\.py)$' <<< "${changed}" &&
+            ! grep -qx 'CHANGELOG.md' <<< "${changed}"; then
+            echo "::error file=CHANGELOG.md::Add an entry under ## [Unreleased], or the no-changelog label if the change needs none."
+            exit 1
+          fi

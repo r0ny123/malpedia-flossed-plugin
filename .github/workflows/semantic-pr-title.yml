@@ -1,0 +1,27 @@
+name: Semantic PR title
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  title:
+    name: Validate PR title
+    # Dependabot uses scopes of its own
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='fix|feat|perf|refactor|test|docs|ci|build|chore|revert'
+          scopes='core|ui|ida|binja|ghidra|ci|docs'
+          re="^($types)(\(($scopes)\))?!?: [^ ]"
+          if [[ ! "$TITLE" =~ $re ]]; then
+            echo "::error::Expected <type>[(<scope>)][!]: <description>, with a type of ${types//|/, } and a scope of ${scopes//|/, }."
+            exit 1
+          fi

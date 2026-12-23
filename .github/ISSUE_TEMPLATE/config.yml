@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/malpedia/malpedia-flossed-plugin/security/advisories/new
+    about: Please report vulnerabilities privately. SECURITY.md states what is in scope.
+  - name: Questions about the strings or the web service
+    url: https://github.com/malpedia/malpedia-flossed/issues
+    about: The collection and the service live in their own repository.
