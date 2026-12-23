@@ -111,18 +111,47 @@ def test_script(tool, program, dialog, service):
     assert service.requests == ['"FIXME"']
 
 
-def test_many_rows_are_sorted_by_score(program, dialog):
+def test_every_column_sorts(program, dialog):
+    from docking.widgets.table import TableSortState
+
+    from malpedia_flossed_plugin.core.lookup import Match
     from malpedia_flossed_plugin.core.strings import Row
-    from malpedia_flossed_plugin.ghidra.table import show
+    from malpedia_flossed_plugin.ghidra.table import COLUMNS, show
 
     base = program.getMinAddress()
-    count = 3000
-    rows = [Row(at, "ASCII", f"string {at}", True, None, at * 7 % 90, 0) for at in range(count)]
+    count = 500
+    rows = []
+    for at in range(count):
+        families = tuple(f"win.{at * number % 101}" for number in range(at % 5))
+        match = Match(families, ("winapi",) * (at % 2), (), ()) if families else None
+        rows.append(
+            Row(at, ("ASCII", "UTF-16")[at % 2], f"{at * 7919 % count}", True, match, at % 90, 0)
+        )
     show(dialog, rows, {at: base.add(at) for at in range(count)})
-    for _ in range(20):
-        shown = [(float(row["Score"]), len(row["String"])) for row in cells(dialog, count)]
-        if shown == sorted(shown, reverse=True):
-            break
-        time.sleep(0.25)
-    else:
-        pytest.fail("not sorted")
+    expected = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
+
+    def shows(name, values):
+        table = dialog.getTable()
+        titles = [str(table.getColumnName(at)) for at in range(table.getColumnCount())]
+        column = titles.index(name)
+        texts = [str(float(value) if name == "Score" else value) for value in values]
+        return table.getRowCount() == count and texts == [
+            str(table.getValueAt(at, column)) for at in range(count)
+        ]
+
+    wait_until(lambda: shows("String", [row.text for row in expected]))
+    for name, _, value in COLUMNS:
+        # Ghidra has hidden columns that share a name with these
+        column = dialog.getTable().getColumn(name).getModelIndex()
+        for ascending in (True, False):
+            state = TableSortState.createDefaultSortState(column, ascending)
+            dialog.setSortState(state)
+            values = sorted(map(value, rows), reverse=not ascending)
+            wait_until(lambda name=name, values=values: shows(name, values))
+
+
+def wait_until(condition):
+    end = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < end
+        time.sleep(0.1)
