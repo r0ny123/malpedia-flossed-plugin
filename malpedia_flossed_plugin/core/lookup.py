@@ -78,6 +78,7 @@ def look_up(
     def work():
         try:
             for batch, fields in pending:
+                check()
                 matches.update(_query(batch, fields, url, timeout, stop))
         except Exception as error:
             errors.append(error)

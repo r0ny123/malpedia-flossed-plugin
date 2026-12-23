@@ -8,8 +8,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 import shiboken6  # noqa: E402
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from malpedia_flossed_plugin.core import lookup  # noqa: E402
@@ -212,6 +212,31 @@ def test_a_long_string_does_not_block(widget):
     widget._details.grab()
     widget._table.selectRow(1)
     assert time.monotonic() - start < 1
+
+
+def test_the_details_show_the_start_of_a_long_string(widget):
+    text = "4d5a" * 10_000
+    widget._model.set_rows([widget._model.rows[0]._replace(text=text)])
+    widget._table.selectRow(0)
+    shown = widget._details.toPlainText().splitlines()[0]
+    assert shown == text[:20_000] + " …"
+
+
+def test_a_failure_to_read_the_strings_leaves_the_panel_usable(widget):
+    def fail(is_cancelled):
+        raise RuntimeError("no strings")
+
+    widget._backend.Strings = fail
+    with pytest.raises(RuntimeError):
+        widget.analyze()
+    assert widget._analyze.isEnabled() and not widget._cancel.isEnabled()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_A, Qt.Key.Key_C])
+def test_the_host_does_not_get_the_shortcuts_of_the_details(application, widget, key):
+    event = QKeyEvent(QEvent.Type.ShortcutOverride, key, Qt.KeyboardModifier.ControlModifier)
+    event.ignore()
+    assert widget.eventFilter(widget._details, event) and event.isAccepted()
 
 
 @pytest.mark.parametrize("host_has_the_shortcut", [False, True])

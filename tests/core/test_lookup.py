@@ -49,6 +49,18 @@ def test_one_failed_request_fails_the_lookup(service, monkeypatch):
         look_up([str(number) for number in range(50)], service.url, 5)
 
 
+def test_matches_found_before_an_error_are_not_returned(held):
+    def refuse(body):
+        if body == b'"last"':
+            raise OSError("refused")
+
+    held.release.set()
+    held.on_send = refuse
+    held.answer = lambda: b'{"data": [{"matched": true, "string": "FIXME"}]}'
+    with pytest.raises(LookupFailed, match="refused"):
+        look_up(["FIXME", "last"], "http://service", 5)
+
+
 def test_compressed_answers(service, monkeypatch):
     body = b'{"data": [{"matched": true, "string": "FIXME", "families": ["win.zeus"]}]}'
     headers = {"Content-Encoding": "gzip"}
@@ -154,7 +166,7 @@ def held(monkeypatch):
     monkeypatch.setattr(lookup, "MIN_BATCH", 1)
     monkeypatch.setattr(lookup, "MAX_BATCH", 1)
     release, before = threading.Event(), set(threading.enumerate())
-    held = SimpleNamespace(sent=[], on_send=lambda body: None, answer=None)
+    held = SimpleNamespace(sent=[], release=release, on_send=lambda body: None, answer=None)
 
     def send(body, *arguments):
         held.sent.append(body)
@@ -221,10 +233,27 @@ def test_cancelling_ends_the_wait_for_a_rate_limit(service, monkeypatch):
     assert len(service.requests) == 1
 
 
-def test_nothing_is_sent_after_cancelling(service):
+def test_no_batch_follows_a_cancel(held):
+    held.release.set()
     with pytest.raises(LookupFailed, match="Cancelled"):
-        look_up(["FIXME"], service.url, 5, lambda: True)
-    assert not service.requests
+        look_up(
+            [str(number) for number in range(200)],
+            "http://service",
+            5,
+            lambda: len(held.sent) >= lookup.CONNECTIONS,
+        )
+    held.finish()
+    assert len(held.sent) < 2 * lookup.CONNECTIONS
+
+
+def test_nothing_is_sent_after_cancelling(held):
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up(["FIXME"], "http://service", 5, lambda: True)
+    held.finish()
+    assert not held.sent
+    # as when Binary Ninja's analysis, which finds the strings, was still running
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up([], "http://service", 5, lambda: True)
 
 
 def test_macos_gets_certificates(monkeypatch, tmp_path):
