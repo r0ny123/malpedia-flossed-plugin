@@ -1,0 +1,99 @@
+name: IDA
+
+# not for pull requests: whoever writes the code of a run can read its secrets
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/ida.yml"
+      - "icons/**"
+      - "malpedia_flossed_plugin/core/**"
+      - "malpedia_flossed_plugin/ida/**"
+      - "malpedia_flossed_plugin/ui_qt/**"
+      - "requirements-dev.txt"
+      - "scripts/ida/package_plugin.py"
+      - "tests/conftest.py"
+      - "tests/ida_app/**"
+      - "tests/panel.py"
+      - "tests/tool.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ida
+  cancel-in-progress: false
+
+jobs:
+  ready:
+    name: Look for the license
+    if: github.ref == 'refs/heads/main'
+    environment: ida
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        env:
+          # set by the owner of the license, who accepts the agreement with it
+          ACCEPTED: ${{ vars.IDA_ACCEPT_EULA == 'true' }}
+          LICENSED: ${{ secrets.HCLI_API_KEY != '' }}
+        run: |
+          if [ "${LICENSED}" != true ]; then
+            echo "::notice::Skipped: the environment ida has no secret HCLI_API_KEY."
+          elif [ "${ACCEPTED}" != true ]; then
+            echo "::notice::Skipped: to accept https://hex-rays.com/eula, set the variable IDA_ACCEPT_EULA to true."
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+  ida:
+    name: IDA ${{ matrix.version }}
+    needs: ready
+    if: needs.ready.outputs.run == 'true'
+    environment: ida
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ["9.2", "9.5"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install "$(grep '^ida-hcli==' requirements-dev.txt)" "$(grep '^pytest==' requirements-dev.txt)"
+      - name: Install the libraries that IDA needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1 libopengl0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+      - name: Install IDA
+        env:
+          HCLI_API_KEY: ${{ secrets.HCLI_API_KEY }}
+          VERSION: ${{ matrix.version }}
+        # the output names the license and its owner
+        run: |
+          hcli license get --type IDAPRO --all --output-dir licenses > /dev/null 2>&1 ||
+            { echo "::error::HCLI could not get the license."; exit 1; }
+          license=(licenses/idapro_*.hexlic)
+          license="${license[0]#licenses/idapro_}"
+          hcli ida install --yes --accept-eula --set-default \
+            --download-id "ida-pro:${VERSION}:x64linux" --license-id "${license%.hexlic}" \
+            --install-dir "${RUNNER_TEMP}/ida" > /dev/null 2>&1 ||
+            { echo "::error::HCLI could not install IDA."; exit 1; }
+          "${RUNNER_TEMP}/ida/idapyswitch" --force-path "${pythonLocation}/lib/libpython3.13.so.1.0"
+          hcli ida python create-environment
+          echo "IDA_INSTALL_DIR=${RUNNER_TEMP}/ida" >> "${GITHUB_ENV}"
+      - name: Install the plugin
+        run: |
+          python scripts/ida/package_plugin.py plugin.zip
+          hcli plugin install plugin.zip --config service_url=http://127.0.0.1:9/
+      - run: xvfb-run -a python -m pytest --tb=short tests/ida_app

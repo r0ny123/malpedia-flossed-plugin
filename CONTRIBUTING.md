@@ -19,6 +19,24 @@ pip install --no-index --find-links "$GHIDRA_INSTALL_DIR/Ghidra/Features/PyGhidr
 python -m pytest tests/ghidra_app
 ```
 
+Those in `tests/ida_app` and `tests/binja_app` open the panel in a real IDA or Binary Ninja on Linux.
+They are skipped unless `IDA_INSTALL_DIR` or `BN_INSTALL_DIR` is set. IDA needs the plugin
+installed, and Binary Ninja the contents of `license.dat` in `BN_LICENSE`.
+
+### IDA and Binary Ninja on GitHub
+
+`ida.yml` and `binja.yml` run these tests on main, never for a pull request, because its code could
+read the secrets. Each is skipped, with a note in the run, until the repository
+has what it needs:
+
+| Environment | Name | Value |
+| :--- | :--- | :--- |
+| `ida` | secret `HCLI_API_KEY` | an API key of the Hex-Rays portal; HCLI finds the license with it |
+| `ida` | variable `IDA_ACCEPT_EULA` | `true`, if you accept the [agreement of IDA](https://hex-rays.com/eula) |
+| `binaryninja` | secret `BN_LICENSE_B64` | `license.dat` in base64 |
+
+Let only the branch `main` deploy to both environments.
+
 ## Layout
 
 | Folder | Contents |

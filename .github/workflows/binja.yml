@@ -1,0 +1,99 @@
+name: Binary Ninja
+
+# not for pull requests: whoever writes the code of a run can read its secrets
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/binja.yml"
+      - "__init__.py"
+      - "icons/**"
+      - "malpedia_flossed_plugin/binja/**"
+      - "malpedia_flossed_plugin/core/**"
+      - "malpedia_flossed_plugin/ui_qt/**"
+      - "plugin.json"
+      - "requirements-dev.txt"
+      - "tests/binja_app/**"
+      - "tests/conftest.py"
+      - "tests/panel.py"
+      - "tests/tool.py"
+  schedule:
+    - cron: "23 3 * * 0" # the dev channel, to see early what a coming release breaks
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a named license allows one running copy at a time
+concurrency:
+  group: binaryninja-license
+  cancel-in-progress: false
+
+jobs:
+  ready:
+    name: Look for the license
+    if: github.ref == 'refs/heads/main'
+    environment: binaryninja
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        env:
+          LICENSED: ${{ secrets.BN_LICENSE_B64 != '' }}
+        run: |
+          if [ "${LICENSED}" = true ]; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::Skipped: the environment binaryninja has no secret BN_LICENSE_B64."
+          fi
+
+  binja:
+    name: Binary Ninja (${{ github.event_name == 'schedule' && 'dev' || 'stable' }})
+    needs: ready
+    if: needs.ready.outputs.run == 'true'
+    environment: binaryninja
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install "$(grep '^pytest==' requirements-dev.txt)" "$(grep '^requests==' requirements-dev.txt)"
+      - name: Install the libraries that Binary Ninja needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1 libopengl0 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+      - name: Install Binary Ninja
+        working-directory: ${{ runner.temp }}
+        env:
+          BN_LICENSE_B64: ${{ secrets.BN_LICENSE_B64 }}
+          CHANNEL: ${{ github.event_name == 'schedule' && '--dev' || '' }}
+          SCRIPT: https://raw.githubusercontent.com/Vector35/binaryninja-api/87aa4de424fe73ca528e86b00b5e3b146facf851/scripts/download_headless.py
+          SHA256: b1f2270df33760b7fda4044885599bee50f5d21560825ed0a6a2bca0deaaac78
+        # GitHub hides only the secret itself, so its decoded fields are registered as well. The
+        # script is quiet because its errors contain the serial number.
+        run: |
+          python - <<'EOF'
+          import base64, json, os
+          for entry in json.loads(base64.b64decode(os.environ["BN_LICENSE_B64"])):
+              for key, value in entry.items():
+                  if isinstance(value, str) and value and key not in ("product", "type"):
+                      print(f"::add-mask::{value}")
+          EOF
+          curl -fsSL --retry 3 -o download.py "${SCRIPT}"
+          echo "${SHA256}  download.py" | sha256sum --check
+          BN_HEADLESS_LICENSE=<(base64 -d <<< "${BN_LICENSE_B64}") \
+            python download.py --quiet ${CHANNEL} --output binja.zip ||
+            { echo "::error::Vector 35 did not provide the download."; exit 1; }
+          unzip -q binja.zip
+          echo "BN_INSTALL_DIR=${PWD}/binaryninja" >> "${GITHUB_ENV}"
+      - env:
+          BN_LICENSE_B64: ${{ secrets.BN_LICENSE_B64 }}
+        run: BN_LICENSE="$(base64 -d <<< "${BN_LICENSE_B64}")" xvfb-run -a python -m pytest --tb=short tests/binja_app
