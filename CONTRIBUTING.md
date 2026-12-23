@@ -26,8 +26,7 @@ installed, and Binary Ninja the contents of `license.dat` in `BN_LICENSE`.
 ### IDA and Binary Ninja on GitHub
 
 `ida.yml` and `binja.yml` run these tests on main, never for a pull request, because its code could
-read the secrets. Each is skipped, with a note in the run, until the repository
-has what it needs:
+read the secrets. They need:
 
 | Environment | Name | Value |
 | :--- | :--- | :--- |

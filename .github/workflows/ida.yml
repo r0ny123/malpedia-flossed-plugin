@@ -26,33 +26,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ready:
-    name: Look for the license
-    if: github.ref == 'refs/heads/main'
-    environment: ida
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.look.outputs.run }}
-    steps:
-      - id: look
-        env:
-          # set by the owner of the license, who accepts the agreement with it
-          ACCEPTED: ${{ vars.IDA_ACCEPT_EULA == 'true' }}
-          LICENSED: ${{ secrets.HCLI_API_KEY != '' }}
-        run: |
-          if [ "${LICENSED}" != true ]; then
-            echo "::notice::Skipped: the environment ida has no secret HCLI_API_KEY."
-          elif [ "${ACCEPTED}" != true ]; then
-            echo "::notice::Skipped: to accept https://hex-rays.com/eula, set the variable IDA_ACCEPT_EULA to true."
-          else
-            echo "run=true" >> "${GITHUB_OUTPUT}"
-          fi
-
   ida:
     name: IDA ${{ matrix.version }}
-    needs: ready
-    if: needs.ready.outputs.run == 'true'
+    if: github.ref == 'refs/heads/main'
     environment: ida
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -81,13 +57,15 @@ jobs:
         env:
           HCLI_API_KEY: ${{ secrets.HCLI_API_KEY }}
           VERSION: ${{ matrix.version }}
+          # set by the owner of the license, who accepts https://hex-rays.com/eula with it
+          EULA: ${{ vars.IDA_ACCEPT_EULA == 'true' && '--accept-eula' || '--no-accept-eula' }}
         # the output names the license and its owner
         run: |
           hcli license get --type IDAPRO --all --output-dir licenses > /dev/null 2>&1 ||
             { echo "::error::HCLI could not get the license."; exit 1; }
           license=(licenses/idapro_*.hexlic)
           license="${license[0]#licenses/idapro_}"
-          hcli ida install --yes --accept-eula --set-default \
+          hcli ida install --yes "${EULA}" --set-default \
             --download-id "ida-pro:${VERSION}:x64linux" --license-id "${license%.hexlic}" \
             --install-dir "${RUNNER_TEMP}/ida" > /dev/null 2>&1 ||
             { echo "::error::HCLI could not install IDA."; exit 1; }

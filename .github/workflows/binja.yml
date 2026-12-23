@@ -30,29 +30,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ready:
-    name: Look for the license
-    if: github.ref == 'refs/heads/main'
-    environment: binaryninja
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.look.outputs.run }}
-    steps:
-      - id: look
-        env:
-          LICENSED: ${{ secrets.BN_LICENSE_B64 != '' }}
-        run: |
-          if [ "${LICENSED}" = true ]; then
-            echo "run=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "::notice::Skipped: the environment binaryninja has no secret BN_LICENSE_B64."
-          fi
-
   binja:
     name: Binary Ninja (${{ github.event_name == 'schedule' && 'dev' || 'stable' }})
-    needs: ready
-    if: needs.ready.outputs.run == 'true'
+    if: github.ref == 'refs/heads/main'
     environment: binaryninja
     runs-on: ubuntu-latest
     timeout-minutes: 15
