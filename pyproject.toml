@@ -14,3 +14,6 @@ line-ending = "lf"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".", "tests"]
+# or the plugin in the root puts its parent folder on sys.path
+addopts = ["--import-mode=importlib"]

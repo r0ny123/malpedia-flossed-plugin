@@ -10,7 +10,9 @@ before touching versions, the changelog or the release workflows.
 - A setting is declared in `core/config.py` and in `ida/ida-plugin.json`; a test compares them.
 - Read IDA's database on the main thread and Binary Ninja's strings on a worker. Never wait for the
   network on a UI thread.
-- After changing IDA's string list options, restore them and rebuild the list. IDA crashes if an open
-  Strings window finds it cleared.
+- After changing IDA's string list options, restore them. Rebuild the list if the Strings window is
+  open, because IDA crashes if that finds it cleared.
+- The public service allows an address 200 requests a day, so a lookup sends few and large ones.
+- Look up Ghidra's table columns by name. Their positions differ between Ghidra versions.
 - Treat strings and service answers as untrusted: plain text in the UI, checked types.
 - Never send real samples' strings to strings.malpedia.io in a test.

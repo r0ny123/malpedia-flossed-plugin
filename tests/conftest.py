@@ -1,17 +1,15 @@
 import csv
 import io
 import json
-import sys
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
-sys.path.insert(0, str(ROOT))
+from malpedia_flossed_plugin.core.config import FlossedConfig
 
-from malpedia_flossed_plugin.core.config import FlossedConfig  # noqa: E402
+ROOT = Path(__file__).parents[1]
 
 COLLECTION = json.loads((ROOT / "tests" / "collection.json").read_text(encoding="utf-8"))
 
@@ -51,7 +49,7 @@ class Service(BaseHTTPRequestHandler):
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    server = HTTPServer(("127.0.0.1", 0), Service)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
     server.requests, server.failures, server.max_body = [], [], 10 * 1024 * 1024
     server.url = f"http://127.0.0.1:{server.server_port}/api/query"
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)

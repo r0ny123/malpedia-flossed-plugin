@@ -19,8 +19,8 @@ class FlossedForm(ida_kernwin.PluginForm):
         from malpedia_flossed_plugin.ida.config import config
         from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget
 
-        # without these references Qt deletes the widget's menu
-        self._parent = self.FormToPySideWidget(form)
+        # without these references Qt deletes the widget's menu; FormToPySideWidget fails before 9.5
+        self._parent = self.FormToPyQtWidget(form)
         self._parent.setWindowIcon(QIcon(ICON))
         self._widget = FlossedWidget(IdaBackend(), config, edit_settings)
         layout = QVBoxLayout(self._parent)
@@ -101,7 +101,9 @@ class FlossedPlugmod(ida_idaapi.plugmod_t):
     def run(self, argument) -> bool:
         if ida_kernwin.find_widget(TITLE) is None:
             self._form = FlossedForm()
-        return self._form.Show(TITLE, options=ida_kernwin.PluginForm.WOPN_PERSIST)
+        # like the Strings window, Escape would otherwise throw the results away
+        options = ida_kernwin.WOPN_PERSIST | ida_kernwin.WOPN_NOT_CLOSED_BY_ESC
+        return self._form.Show(TITLE, options=options)
 
 
 class FlossedPlugin(ida_idaapi.plugin_t):

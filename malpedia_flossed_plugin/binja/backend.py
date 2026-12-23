@@ -36,4 +36,7 @@ class BinjaBackend:
                 yield string.location.address, "derived", str(string.value)
 
     def jump_to(self, address: int) -> None:
-        self._view.navigate(self._view.view, address)
+        view = self._view
+        if not view.navigate(view.view, address):
+            # the graph shows code only
+            view.navigate(f"Linear:{view.view_type}", address)

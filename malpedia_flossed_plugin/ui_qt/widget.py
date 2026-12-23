@@ -19,7 +19,17 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -57,6 +67,7 @@ from ..core.strings import (
 TITLE = "Malpedia FLOSSed"
 ICON_SIZE = QSize(20, 20)
 MAX_RANKED = 100
+MAX_WORD = 5000
 TINT_OPACITY = 90
 
 
@@ -184,7 +195,7 @@ class FlossedWidget(QWidget):
         self._refresh_timer = QTimer(self, singleShot=True, interval=150)
         self._refresh_timer.timeout.connect(self._refresh)
         self._search.textChanged.connect(self._refresh_timer.start)
-        self._score.valueChanged.connect(self._refresh_timer.start)
+        self._score.valueChanged.connect(lambda: self._refresh_timer.start())
         for action in (self._invalid, self._trash, self._duplicates):
             action.setCheckable(True)
             action.toggled.connect(self._refresh)
@@ -227,12 +238,16 @@ class FlossedWidget(QWidget):
         self._details = QPlainTextEdit(
             readOnly=True, placeholderText="Select a string to see its families"
         )
+        self._model.modelReset.connect(self._show_details)
         self._families = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
         self._families.setHeaderLabels(["Family", "Score", "Strings"])
         self._families.setToolTip("Added up scores of all strings. Click a family to filter by it.")
         self._families.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._families.header().setStretchLastSection(False)
         self._families.itemClicked.connect(lambda item: self._search.setText(item.text(0)))
+
+        for view in (self._table, self._families, self._details):
+            view.installEventFilter(self)
 
         lower = QSplitter(Qt.Orientation.Horizontal)
         lower.addWidget(self._families)
@@ -269,6 +284,18 @@ class FlossedWidget(QWidget):
             painter.fillRect(pixmap.rect(), self.palette().color(QPalette.ColorRole.WindowText))
             painter.end()
             target.setIcon(QIcon(pixmap))
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # Binary Ninja's own Ctrl-C would run instead, or neither
+        kinds = (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+        if event.type() in kinds and event.matches(QKeySequence.StandardKey.Copy):
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()
+                return True
+            if watched is self._table:
+                self._copy()
+                return True
+        return super().eventFilter(watched, event)
 
     def _add_action(self, text: str, shortcut, handler: Callable[[], None]) -> None:
         action = QAction(text, self._table)
@@ -352,7 +379,13 @@ class FlossedWidget(QWidget):
                 f"Families ({row.family_count}): {', '.join(sorted(row.match.families))}",
             ]
         else:
-            lines.append(
-                "Not in the collection" if row.valid else "Has characters the service refuses"
-            )
-        self._details.setPlainText("\n".join(lines))
+            lines.append("Not in the collection" if row.valid else "Too long or not plain ASCII")
+        text = "\n".join(lines)
+        # finding a place to break takes Qt many seconds in a long string without blanks
+        unbroken = max(map(len, text.split())) > MAX_WORD
+        wrap = QTextOption.WrapMode
+        self._details.clear()
+        self._details.setWordWrapMode(
+            wrap.WrapAnywhere if unbroken else wrap.WrapAtWordBoundaryOrAnywhere
+        )
+        self._details.setPlainText(text)

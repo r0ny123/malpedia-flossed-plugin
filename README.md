@@ -66,7 +66,8 @@ A string that the collection does not contain scores 100. Every other score is
 Strings that score below 50 are hidden at first.
 
 Potential trash strings are those with many characters that are rare in readable text. Strings with
-characters outside of ASCII, or unprintable ones, cannot be looked up and count as invalid.
+characters outside of ASCII, unprintable ones or more than 131,072 characters cannot be looked up
+and count as invalid.
 
 ## Settings
 

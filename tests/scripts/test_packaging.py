@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import re
 import zipfile
 from pathlib import Path
@@ -35,42 +34,41 @@ def test_ghidra_archive(tmp_path):
     assert "\nversion=12.2\n" in properties
 
 
-def test_manifests_declare_the_settings_of_the_core():
-    from malpedia_flossed_plugin.core.config import SETTINGS
+@pytest.fixture
+def release(tmp_path):
+    folder = tmp_path / "malpedia_flossed_plugin" / "ida"
+    folder.mkdir(parents=True)
+    (folder / "ida-plugin.json").write_text('{"plugin": {"version": "1.2.3"}}')
+    (folder / "config.py").write_text('import json\n\nVERSION = "1.2.3"\n')
+    (tmp_path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2027-01-01\n\n### Added\n\n- New\n\n"
+        "## [1.2.2] - 2026-12-31\n\n- Old\n\n[1.2.3]: https://example.com\n"
+    )
+    return tmp_path
 
-    path = ROOT / "malpedia_flossed_plugin" / "ida" / "ida-plugin.json"
-    declared = json.loads(path.read_text(encoding="utf-8"))["plugin"]["settings"]
-    assert [
-        (entry["key"], entry["type"], entry["default"], entry["name"]) for entry in declared
-    ] == [(setting.key, setting.type, setting.default, setting.name) for setting in SETTINGS]
+
+def test_release_notes(release):
+    check = load("ida/check_release.py").check
+    assert check("ida-v1.2.3", release) == ("1.2.3", "### Added\n\n- New")
+
+
+@pytest.mark.parametrize("tag", ["v1.2.3", "ida-v1.2", "ida-v1.2.3-1", "ida-v1.2.3\n"])
+def test_release_needs_a_valid_tag(release, tag):
+    with pytest.raises(SystemExit, match="is not a tag"):
+        load("ida/check_release.py").check(tag, release)
 
 
 @pytest.mark.parametrize(
-    ("tag", "problem"),
+    ("name", "old", "new"),
     [
-        ("ida-v1.2.3", None),
-        ("ida-v1.2.4", "does not match"),
-        ("v1.2.3", "does not start"),
-        ("ida-v1.2", "is not"),
+        ("malpedia_flossed_plugin/ida/ida-plugin.json", "1.2.3", "1.2.4"),
+        ("malpedia_flossed_plugin/ida/config.py", "1.2.3", "1.2.4"),
+        ("CHANGELOG.md", "[1.2.3] -", "[1.2.4] -"),
+        ("CHANGELOG.md", "### Added\n\n- New\n", ""),
     ],
 )
-def test_release_guard(tmp_path, tag, problem):
-    pytest.importorskip("tomllib")
-    guard = load("ida/release_guard.py")
-    manifest = tmp_path / "malpedia_flossed_plugin" / "ida" / "ida-plugin.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text('{\n  "plugin": {\n    "version": "1.2.3",\n    "x": 0\n  }\n}\n')
-    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [1.2.3] - 2027-01-01\n\n- New\n")
-    notes = tmp_path / "notes.md"
-    arguments = ["--tag", tag, "--root", str(tmp_path), "--notes", str(notes)]
-    if problem:
-        with pytest.raises(SystemExit, match=problem):
-            guard.main(arguments)
-    else:
-        guard.main(arguments)
-        assert notes.read_text() == "- New\n"
-
-
-def test_release_guard_reads_the_real_manifest():
-    pytest.importorskip("tomllib")
-    assert load("ida/release_guard.py").declaredVersions(ROOT)
+def test_release_needs_matching_files(release, name, old, new):
+    path = release / name
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(SystemExit, match=name):
+        load("ida/check_release.py").check("ida-v1.2.3", release)

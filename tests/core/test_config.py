@@ -30,8 +30,11 @@ def test_an_unusable_timeout_falls_back_to_the_default(value):
 def test_values_are_converted():
     assert config(request_timeout="2.5").request_timeout == 2.5
     assert config(auto_analyze="true").auto_analyze is True
+    assert config(service_url=" http://localhost/ ").service_url == "http://localhost/"
+    assert config(service_url="").service_url == config().service_url
     assert config(auto_analyze="false").auto_analyze is False
     assert not config(service_url="http://127.0.0.1:8000/api/query").uses_public_service
+    assert not config(service_url="http://[::1/api/query").uses_public_service
     assert config(service_url="https://STRINGS.malpedia.io/api/query/").uses_public_service
 
 

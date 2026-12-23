@@ -11,6 +11,14 @@ ruff check . && ruff format --check . && python -m pytest
 The tests need none of the tools. They run against a local copy of the service with a small
 collection, never against strings.malpedia.io.
 
+The tests in `tests/ghidra_app` run the script in a real Ghidra. They are skipped unless
+`GHIDRA_INSTALL_DIR` is set and the PyGhidra of that Ghidra is installed:
+
+```bash
+pip install --no-index --find-links "$GHIDRA_INSTALL_DIR/Ghidra/Features/PyGhidra/pypkg/dist" pyghidra
+python -m pytest tests/ghidra_app
+```
+
 ## Layout
 
 | Folder | Contents |
@@ -19,7 +27,7 @@ collection, never against strings.malpedia.io.
 | `malpedia_flossed_plugin/ui_qt` | the PySide6 panel of IDA and Binary Ninja |
 | `malpedia_flossed_plugin/ida`, `binja`, `ghidra` | what each tool needs of its own |
 | `ghidra_scripts` | the script that Ghidra shows |
-| `scripts` | packaging and the release guard |
+| `scripts` | packaging and the release checks |
 
 `plugin.json` and `__init__.py` in the root belong to Binary Ninja, which loads the repository as it
 is.

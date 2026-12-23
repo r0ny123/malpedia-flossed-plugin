@@ -19,7 +19,8 @@ The two plugins are versioned on their own and start at 1.0.0.
 ## Who approves what
 
 - A maintainer (see [CODEOWNERS](.github/CODEOWNERS)) approves the pull request that raises a
-  version. That approval is the approval of the release.
+  version. That approval is the approval of the release. There are two code owners, so that each can
+  approve the pull requests of the other.
 - Only maintainers can push `ida-v*` tags and run the Binary Ninja release.
 
 ## Versioning
@@ -39,10 +40,10 @@ entry; the `no-changelog` label turns it off. Dependency updates need no entry.
 1. In a pull request, set the version in both files, rename `## [Unreleased]` to
    `## [X.Y.Z] - YYYY-MM-DD`, open an empty `## [Unreleased]` above it, and update the links at the
    end of the file.
-2. Check the release:
+2. Check the release, and read the notes it writes:
 
    ```bash
-   python scripts/ida/release_guard.py --tag ida-vX.Y.Z
+   python scripts/ida/check_release.py ida-vX.Y.Z notes.md
    ```
 
 3. Once it is merged and CI is green, tag the merge commit:
@@ -86,7 +87,8 @@ The first release also needs a request to add the plugin, in
 ## Once per repository
 
 - Labels `no-changelog` and `dependencies`.
-- A ruleset for `main`: pull requests with an approval, and the CI, title and changelog checks.
+- A ruleset for `main`: pull requests with an approval of a code owner, and the CI, title and
+  changelog checks.
 - A tag ruleset for `ida-v*` and `[0-9]*.[0-9]*.[0-9]*`: only maintainers create them, and nobody
   moves or deletes them. A failed tag then needs a maintainer's bypass to be deleted.
 - Immutable releases, under Settings > General > Releases.

@@ -55,7 +55,7 @@ def test_filters(rows):
 
 def test_search_covers_strings_families_and_tags(rows):
     assert addresses(rows, text="pragma") == [0x2000]
-    assert addresses(rows, text="win.zeus") == [0x1000]
+    assert addresses(rows, text="Win.ZEUS") == [0x1000]
     assert addresses(rows, text="nothing") == []
 
 

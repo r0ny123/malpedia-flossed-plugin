@@ -8,7 +8,7 @@ from itertools import chain
 from typing import NamedTuple
 
 from .config import FlossedConfig
-from .lookup import Match, look_up, paused_gc
+from .lookup import MAX_FIELD, Match, look_up, paused_gc
 
 TRASH_LIMIT = 40
 UNKNOWN_SCORE = 100.0
@@ -59,8 +59,8 @@ class Filter:
 
 
 def is_valid(text: str) -> bool:
-    """The service only takes printable ASCII, tabs and line breaks."""
-    return _VALID.fullmatch(text) is not None
+    """The service only takes printable ASCII, tabs and line breaks, up to its field limit."""
+    return len(text) <= MAX_FIELD and _VALID.fullmatch(text) is not None
 
 
 def trash_score(text: str) -> int:

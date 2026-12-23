@@ -34,7 +34,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          python scripts/ida/release_guard.py --tag "${TAG}" --notes notes.md --github-output "${GITHUB_OUTPUT}"
+          python scripts/ida/check_release.py "${TAG}" notes.md >> "${GITHUB_OUTPUT}"
           echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error::${TAG} is not on main."

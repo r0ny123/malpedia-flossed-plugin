@@ -19,11 +19,14 @@ def run(script) -> None:
         if not script.askYesNo(TITLE, PRIVACY_NOTICE + "\n\nContinue?"):
             return
     script.getMonitor().setMessage(f"Looking up strings at {config.service_url}")
+    script.end(True)  # the script's transaction would block saving and undoing
     backend = GhidraBackend(program)
     try:
         rows = analyze(backend.Strings(), config)
     except LookupFailed as error:
         script.popup(str(error))
+        return
+    if script.getMonitor().isCancelled():
         return
     known = sum(row.match is not None for row in rows)
     shown = select(rows, options)

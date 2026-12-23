@@ -68,7 +68,7 @@ def _open_settings(context=None) -> None:
         ui_context.globalActions().executeAction("Settings")
         for widget in QApplication.allWidgets():
             if isinstance(widget, SettingsView):
-                widget.setDefaultGroupSelection(GROUP)
+                widget.setSearchFilter(GROUP)
 
 
 def register() -> None:

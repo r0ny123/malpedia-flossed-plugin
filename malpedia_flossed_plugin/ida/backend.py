@@ -5,8 +5,13 @@ import ida_strlist
 import idautils
 
 TYPES = {ida_nalt.STRTYPE_C: "ASCII", ida_nalt.STRTYPE_C_16: "UTF-16"}
-# IDA 9.5 lists strings that are not in the bytes of the database, such as those of the decompiler
-is_synthetic = getattr(ida_nalt, "is_synth_strtype", lambda strtype: False)
+CHUNK = 1 << 16
+# IDA 9.4 and later list strings that are not in the bytes, such as those of the decompiler
+is_synthetic = getattr(
+    ida_nalt,
+    "is_synth_strtype",
+    lambda strtype: strtype == getattr(ida_nalt, "STRTYPE_DECOMP", None),
+)
 
 
 class IdaBackend:
@@ -21,9 +26,13 @@ class IdaBackend:
             return _read(idautils.Strings())
         finally:
             options.strtypes, options.minlen = saved
-            # an open Strings window shows this list, and crashes IDA if it is only cleared
-            ida_strlist.build_strlist()
-            ida_kernwin.refresh_chooser("Strings")
+            if ida_kernwin.find_widget("Strings"):
+                # the window crashes IDA if it finds the list cleared
+                ida_strlist.build_strlist()
+                ida_kernwin.refresh_chooser("Strings")
+            else:
+                # IDA builds it again when something needs it
+                ida_strlist.clear_strlist()
             ida_kernwin.hide_wait_box()
 
     def jump_to(self, address: int) -> None:
@@ -31,16 +40,31 @@ class IdaBackend:
 
 
 def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
-    # a third faster than iterating, which makes a Python object for every string
+    # iterating makes a Python object for every string, which takes twice as long
     found = []
     info = ida_strlist.string_info_t()
+    chunk, base = b"", 0
     for index in range(strings.size):
         if not ida_strlist.get_strlist_item(info, index):
             continue
-        if is_synthetic(info.type):
-            text = str(strings[index])
-        else:
-            content = ida_bytes.get_strlit_contents(info.ea, info.length, info.type)
-            text = content.decode("utf-8", "replace") if content else ""
-        found.append((info.ea, TYPES.get(info.type, ""), text))
+        address, length, strtype = info.ea, info.length, info.type
+        text = kind = ""
+        if strtype == ida_nalt.STRTYPE_C:
+            # a read takes longer than everything else about a string, so neighbours share one
+            offset = address - base
+            if not 0 <= offset <= len(chunk) - length:
+                chunk, base, offset = _chunk(address, length), address, 0
+            content = chunk[offset : offset + length].rstrip(b"\0")
+            text = content.decode("ascii") if content.isascii() else ""
+        if not text:
+            if is_synthetic(strtype):
+                text, kind = str(strings[index]), "derived"
+            elif content := ida_bytes.get_strlit_contents(address, length, strtype):
+                text = content.decode("utf-8", "replace")
+        # the upper bits hold the encoding
+        found.append((address, TYPES.get(ida_nalt.get_str_type_code(strtype), kind), text))
     return found
+
+
+def _chunk(address: int, length: int) -> bytes:
+    return ida_bytes.get_bytes(address, max(CHUNK, length)) or b""

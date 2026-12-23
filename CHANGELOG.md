@@ -18,7 +18,7 @@ The plugin moves here from
   appear for your own service, or if "Analyze on open" is on.
 - A text filter for strings, families and tags.
 - Rate limits, timeouts, refused requests and unexpected answers of the service are shown instead of
-  raising an exception. A rate limit of up to 10 seconds is waited out once.
+  raising an exception. Rate limits of up to 10 seconds are waited out.
 - A toolbar, icons, and menu entries for the panel and its settings in every tool. Ctrl-Shift-Y opens
   the plugin in IDA and Ghidra.
 - IDA: UTF-16 strings are looked up too. Your own settings of the Strings window stay as they are.
@@ -27,7 +27,8 @@ The plugin moves here from
 
 ### Changed
 
-- The lookup runs in the background, and no longer needs the `requests` package.
+- The lookup runs in the background, and no longer needs the `requests` package. The strings of
+  larger files go out in up to six requests at a time, and compressed answers are accepted.
 - The family overview and the details of a string appear in the panel instead of the console.
 - "Show invalid strings" shows them whatever the minimum score is.
 - IDA: needs 9.2 or newer, and installs with HCLI.

@@ -1,0 +1,75 @@
+name: Ghidra
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - ".github/workflows/ghidra.yml"
+      - "ghidra_scripts/**"
+      - "malpedia_flossed_plugin/core/**"
+      - "malpedia_flossed_plugin/ghidra/**"
+      - "requirements-dev.txt"
+      - "tests/conftest.py"
+      - "tests/ghidra_app/**"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghidra-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ghidra:
+    name: Ghidra ${{ matrix.ghidra.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        ghidra:
+          - version: "12.0"
+            date: "20251205"
+            java: "21"
+            sha256: af43e8cfb2fa4490cf6020c3a2bde25c159d83f45236a0542688a024e8fc1941
+          - version: "12.2"
+            date: "20261016"
+            java: "25"
+            sha256: 2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ matrix.ghidra.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.ghidra.java }}
+      - name: Download Ghidra
+        env:
+          ARCHIVE: ghidra_${{ matrix.ghidra.version }}_PUBLIC_${{ matrix.ghidra.date }}.zip
+          SHA256: ${{ matrix.ghidra.sha256 }}
+        # not in the checkout, where a folder called ghidra hides the Java package from PyGhidra
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o ghidra.zip \
+            "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${VERSION}_build/${ARCHIVE}"
+          [ "$(openssl dgst -sha256 -r ghidra.zip | cut -d ' ' -f 1)" = "${SHA256}" ]
+          python -m zipfile -e ghidra.zip ghidra
+          echo "GHIDRA_INSTALL_DIR=${RUNNER_TEMP}/ghidra/ghidra_${VERSION}_PUBLIC" >> "${GITHUB_ENV}"
+      - run: pip install --no-index --find-links "${GHIDRA_INSTALL_DIR}/Ghidra/Features/PyGhidra/pypkg/dist" pyghidra
+      - run: pip install "$(grep '^pytest==' requirements-dev.txt)"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m pytest tests/ghidra_app

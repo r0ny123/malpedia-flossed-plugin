@@ -1,4 +1,5 @@
 import os
+import time
 
 import pytest
 
@@ -6,7 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QColor, QPalette  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 from malpedia_flossed_plugin.core.config import FlossedConfig  # noqa: E402
 from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget  # noqa: E402
@@ -83,12 +85,26 @@ def test_a_failed_lookup_is_shown(widget, service):
     assert "429" in widget._status.text()
 
 
+def test_only_one_lookup_runs_and_any_error_ends_it(widget):
+    widget._backend.Strings = lambda: iter([None])
+    widget.analyze()
+    assert not widget._analyze.isEnabled()
+    wait_until(widget._analyze.isEnabled)
+    assert "TypeError" in widget._status.text()
+
+
+def test_the_status_is_plain_text(widget):
+    assert widget._status.textFormat() == Qt.TextFormat.PlainText
+
+
 def test_the_public_service_is_only_used_after_the_notice(application, monkeypatch):
     buttons = QtWidgets.QMessageBox.StandardButton
     answers = [buttons.Cancel, buttons.Ok]
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *arguments: answers.pop(0))
     widget = FlossedWidget(Backend(), FlossedConfig(), lambda: None)
-    assert not widget._may_send()
+    widget.analyze()
+    assert widget._analyze.isEnabled()
+    assert widget._task is None
     assert widget._may_send()
     assert widget._may_send()
 
@@ -108,3 +124,69 @@ def test_icons_follow_the_theme(widget, color):
         image = target.icon().pixmap(48, 48).toImage()
         pixels = [image.pixelColor(x, y) for x in range(48) for y in range(48)]
         assert {pixel.name() for pixel in pixels if pixel.alpha() == 255} == {color}
+
+
+def test_minimum_score(widget):
+    interval = widget._refresh_timer.interval()
+    widget._score.setValue(96)
+    wait_until(lambda: widget._model.rowCount() == 0)
+    widget._score.setValue(0)
+    wait_until(lambda: widget._model.rowCount() == 2)
+    assert widget._refresh_timer.interval() == interval
+
+
+def test_a_family_filters_the_strings(widget):
+    item = widget._families.topLevelItem(0)
+    widget._families.itemClicked.emit(item, 0)
+    assert widget._search.text() == item.text(0)
+
+
+def test_details_follow_the_table(widget):
+    widget._invalid.trigger()
+    widget._table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    widget._table.selectRow(0)
+    details = widget._details.toPlainText()
+    assert details.startswith("ünïcode\\n\n")
+    assert details.endswith("Too long or not plain ASCII")
+    widget._table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+    assert not widget._details.toPlainText()
+
+
+def test_a_long_string_does_not_block(widget):
+    row = widget._model.rows[0]._replace(text="4d5a" * 100_000, match=None)
+    widget._details.resize(600, 200)
+    widget.show()
+    widget._model.set_rows([row, row._replace(text="short")])
+    start = time.monotonic()
+    widget._table.selectRow(0)
+    widget._details.grab()
+    widget._table.selectRow(1)
+    assert time.monotonic() - start < 3
+    wrap = widget._details.wordWrapMode()
+    assert wrap == wrap.WrapAtWordBoundaryOrAnywhere
+
+
+@pytest.mark.parametrize("host_has_the_shortcut", [False, True])
+def test_copy(application, widget, host_has_the_shortcut):
+    window = QtWidgets.QMainWindow()
+    window.setCentralWidget(widget)
+    if host_has_the_shortcut:
+        action = QAction("Copy", window)
+        action.setShortcut(QKeySequence.StandardKey.Copy)
+        action.triggered.connect(lambda: application.clipboard().setText("host"))
+        window.menuBar().addMenu("Edit").addAction(action)
+    window.show()
+    window.activateWindow()
+    application.clipboard().clear()
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+    QTest.keyClick(widget._table, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert application.clipboard().text() == widget._model.rows[0].text
+    application.clipboard().clear()
+    next(action for action in widget._table.actions() if "Copy" in action.text()).trigger()
+    assert application.clipboard().text() == widget._model.rows[0].text
+    widget._details.selectAll()
+    widget._details.setFocus()
+    QTest.keyClick(widget._details, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert application.clipboard().text() == widget._details.toPlainText()
+    widget.setParent(None)
