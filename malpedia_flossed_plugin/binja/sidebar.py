@@ -66,8 +66,9 @@ def _open_settings(context=None) -> None:
     ui_context = context and context.context or UIContext.activeContext()
     if ui_context:
         ui_context.globalActions().executeAction("Settings")
+        window = ui_context.mainWindow()
         for widget in QApplication.allWidgets():
-            if isinstance(widget, SettingsView):
+            if isinstance(widget, SettingsView) and widget.window() == window:
                 widget.setSearchFilter(GROUP)
 
 

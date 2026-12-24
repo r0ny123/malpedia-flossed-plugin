@@ -32,10 +32,11 @@ def run(script) -> None:
         return
     ranking = rank_families(rows)
     shown = select(rows, options)
+    known = sum(row.match is not None for row in rows)
+    lines = [f"{len(shown)} shown, {known} known, {len(rows)} strings in total"]
+    for entry in ranking[:20]:
+        lines.append(f"{entry.score:>11.2f}  {entry.family} ({entry.strings} strings)")
     if is_cancelled():
         return
-    known = sum(row.match is not None for row in rows)
-    script.println(f"{len(shown)} shown, {known} known, {len(rows)} strings in total")
-    for entry in ranking[:20]:
-        script.println(f"{entry.score:>11.2f}  {entry.family} ({entry.strings} strings)")
-    show(script.createTableChooserDialog(TITLE, None), shown, backend.addresses, is_cancelled)
+    script.println("\n".join(lines))
+    show(script.createTableChooserDialog(TITLE, None), shown, backend.address_map, is_cancelled)

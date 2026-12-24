@@ -1,6 +1,7 @@
 """Tests how strings are read and shown, with stand-ins for Binary Ninja's module."""
 
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,12 @@ class View:
     derived_strings = (
         SimpleNamespace(location=SimpleNamespace(address=BASE + 2), value="stacked"),
         SimpleNamespace(location=None, value="nowhere"),
+        SimpleNamespace(location=None, value="used twice"),
     )
+
+    def get_derived_string_code_refs(self, string):
+        places = {"used twice": (BASE + 9, BASE + 9, BASE + 7)}
+        return iter([SimpleNamespace(address=at) for at in places.get(string.value, ())])
 
     def __init__(self, shown=()):
         self.shown = shown
@@ -50,11 +56,14 @@ def backend(monkeypatch):
 
 
 def test_strings(backend):
-    assert list(backend(View()).Strings(lambda: False)) == [
+    found = list(backend(View()).Strings(lambda: False))
+    assert found[:4] + sorted(found[4:]) == [
         (BASE, "ASCII", "first"),
         (BASE + 6, "UTF-16", "wide"),
         (BASE + 14, "UTF-8", "ünï"),
         (BASE + 2, "derived", "stacked"),
+        (BASE + 7, "derived", "used twice"),
+        (BASE + 9, "derived", "used twice"),
     ]
 
 
@@ -62,16 +71,34 @@ def test_a_short_read_is_repeated_or_left_out(backend):
     view = View()
     view.read = lambda address, size: DATA[address - BASE :][: size if size < 9 else 3]
     texts = [text for _, _, text in backend(view).Strings(lambda: False)]
-    assert texts == ["first", "wide", "ünï", "stacked"]
+    assert texts == ["first", "wide", "ünï", "stacked", "used twice", "used twice"]
     view.read = lambda address, size: DATA[address - BASE :][:5]
     texts = [text for _, _, text in backend(view).Strings(lambda: False)]
-    assert texts == ["first", "ünï", "stacked"]
+    assert texts == ["first", "ünï", "stacked", "used twice", "used twice"]
 
 
 def test_the_wait_for_the_analysis_can_be_cancelled(backend, monkeypatch):
-    monkeypatch.setattr(View, "analysis_info", SimpleNamespace(state="analyzing"))
-    answers = iter([False, True])
-    assert list(backend(View()).Strings(lambda: next(answers))) == []
+    view = View()
+    view.analysis_info = SimpleNamespace(state="analyzing")
+    monkeypatch.setattr(View, "strings", property(lambda view: pytest.fail("read the strings")))
+    cancelled = threading.Event()
+
+    def sleep(seconds):
+        cancelled.set()
+        view.analysis_info.state = "idle"
+
+    module = sys.modules[backend.__module__]
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=sleep))
+    assert list(backend(view).Strings(cancelled.is_set)) == []
+
+
+def test_a_cancel_among_unreadable_strings_ends_the_collection(backend, monkeypatch):
+    view, cancelled = View(), threading.Event()
+    view.read = lambda address, size: cancelled.set() or b""
+    monkeypatch.setattr(
+        View, "derived_strings", property(lambda view: pytest.fail("read more strings"))
+    )
+    assert list(backend(view).Strings(cancelled.is_set)) == []
 
 
 def test_data_opens_in_the_linear_view_if_the_graph_cannot_show_it(backend):

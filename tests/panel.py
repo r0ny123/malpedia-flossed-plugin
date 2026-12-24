@@ -22,7 +22,8 @@ def check(show, cursor) -> None:
     show()
     wait_until(lambda: panels())
     panel = panels()[0]
-    assert panel._config.service_url == "http://127.0.0.1:9/", "the settings are not used"
+    if configured := os.environ.get("FLOSSED_CONFIGURED"):
+        assert panel._config.service_url == configured, "the settings are not used"
     analyze(panel, "FLOSSED_SERVICE")
     wait_until(panel._analyze.isEnabled)
     rows = {row.text: row for row in panel._rows}

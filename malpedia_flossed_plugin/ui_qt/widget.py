@@ -24,6 +24,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
+    QKeyEvent,
     QKeySequence,
     QPainter,
     QPalette,
@@ -68,8 +69,11 @@ from ..core.strings import (
 TITLE = "Malpedia FLOSSed"
 ICON_SIZE = QSize(20, 20)
 MAX_RANKED = 100
+# Qt cuts off the end of a filter of 32,768 characters otherwise
+MAX_FILTER = 1 << 30
 TINT_OPACITY = 90
 ENTER = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+NO_MODIFIER = Qt.KeyboardModifier.NoModifier
 
 
 class Backend(Protocol):
@@ -165,6 +169,15 @@ class StringModel(QAbstractTableModel):
             return QColor(*color(row), TINT_OPACITY)
 
 
+class Table(QTableView):
+    typed = Signal(str)
+
+    def keyboardSearch(self, text: str) -> None:
+        """Qt would ask for every row, which takes seconds."""
+        if not text.isspace():  # Space selects a row
+            self.typed.emit(text)
+
+
 class FlossedWidget(QWidget):
     def __init__(
         self,
@@ -197,6 +210,7 @@ class FlossedWidget(QWidget):
         self._search = QLineEdit(
             placeholderText="Filter by string, family or tag", clearButtonEnabled=True
         )
+        self._search.setMaxLength(MAX_FILTER)
         show = QToolButton(text="Show", popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
         show.setToolTip("Strings that are hidden by default")
         self._menu = QMenu(self)
@@ -231,7 +245,7 @@ class FlossedWidget(QWidget):
         self._tint_icons()
 
         self._model = StringModel(self, font)
-        self._table = QTableView(sortingEnabled=True, wordWrap=False, showGrid=False)
+        self._table = Table(sortingEnabled=True, wordWrap=False, showGrid=False)
         self._table.setModel(self._model)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -244,6 +258,7 @@ class FlossedWidget(QWidget):
         self._table.horizontalHeader().setHighlightSections(False)
         for column in (StringModel.FAMILIES, StringModel.SCORE):
             self._table.horizontalHeader().resizeSection(column, 65)
+        self._table.typed.connect(self._start_filter)
         self._table.doubleClicked.connect(lambda index: self._jump())
         self._table.selectionModel().selectionChanged.connect(self._show_details)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
@@ -309,18 +324,25 @@ class FlossedWidget(QWidget):
         keys = QKeySequence.StandardKey
         if event.type() == QEvent.Type.ShortcutOverride:
             # Binary Ninja's own action for the shortcut would run instead, or neither
-            enter = watched is self._table and event.key() in ENTER
-            if enter or event.matches(keys.Copy) or event.matches(keys.SelectAll):
+            if (
+                self._is_enter(watched, event)
+                or event.matches(keys.Copy)
+                or event.matches(keys.SelectAll)
+            ):
                 event.accept()
                 return True
         elif event.type() == QEvent.Type.KeyPress:
             if watched is self._table and event.matches(keys.Copy):
                 self._copy()
                 return True
-            if watched is self._table and event.key() in ENTER:
+            if self._is_enter(watched, event):
                 self._jump()
                 return True
         return super().eventFilter(watched, event)
+
+    def _is_enter(self, watched: QObject, event: QKeyEvent) -> bool:
+        plain = event.modifiers() in (NO_MODIFIER, Qt.KeyboardModifier.KeypadModifier)
+        return watched is self._table and event.key() in ENTER and plain
 
     def _add_action(self, text: str, shortcut, handler: Callable[[], None]) -> None:
         action = QAction(text, self._table)
@@ -330,21 +352,29 @@ class FlossedWidget(QWidget):
         self._table.addAction(action)
 
     def analyze(self) -> None:
-        config = self._config.snapshot()
-        if not self._may_send(config):
+        if not self._analyze.isEnabled():
             return
+        config = self._config.snapshot()
         task = self._task = Task()
         self.destroyed.connect(task.cancelled.set)
+        self._analyze.setEnabled(False)
+        if not self._may_send(config):
+            if not task.cancelled.is_set():
+                self._analyze.setEnabled(True)
+            return
         task.done.connect(self._show_results)
         task.failed.connect(self._show_error)
         try:
             strings = self._backend.Strings(task.cancelled.is_set)
+            if task.cancelled.is_set():
+                return  # the panel was closed meanwhile
             self._set_running(True)
             step = getattr(self._backend, "STEP", "Looking up strings")
             self._show_message(f"{step} at {config.service_url}")
             task.start(_analyze_and_rank, strings, config, task.cancelled.is_set)
         except Exception as error:
-            self._show_error(_explain(error))
+            if not task.cancelled.is_set():
+                self._show_error(_explain(error))
 
     def _cancel_lookup(self) -> None:
         self._cancel.setEnabled(False)
@@ -413,11 +443,16 @@ class FlossedWidget(QWidget):
         self._kept = self._selected()
 
     def _restore_selection(self) -> None:
-        for index, row in enumerate(self._model.rows if self._kept else ()):
-            if row is self._kept:
+        kept, self._kept = self._kept, None
+        for index, row in enumerate(self._model.rows if kept else ()):
+            if row is kept:
                 self._table.selectRow(index)
                 return
         self._show_details()
+
+    def _start_filter(self, text: str) -> None:
+        self._search.setText(text)
+        self._search.setFocus()
 
     def _jump(self) -> None:
         if row := self._selected():
@@ -433,6 +468,8 @@ class FlossedWidget(QWidget):
             self._details.clear()
             return
         lines = [preview(row.text), ""]
+        if not row.text.isprintable():
+            lines.append("Control and invisible characters are shown as escapes such as \\n")
         if row.match:
             lines += [
                 f"Tags: {', '.join(sorted(row.match.tags)) or 'none'}",

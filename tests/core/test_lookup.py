@@ -1,5 +1,6 @@
 import csv
 import gzip
+import json
 import threading
 import time
 import tracemalloc
@@ -107,10 +108,28 @@ def test_a_short_rate_limit_is_waited_out(service, monkeypatch):
 
 def test_the_waits_for_a_rate_limit_grow(service, monkeypatch):
     waits = []
+    monkeypatch.setattr(lookup, "time", SimpleNamespace(monotonic=lambda: sum(waits)))
     monkeypatch.setattr(lookup.Stop, "check", lambda stop, wait=0: waits.append(wait))
     service.failures = [(429, {"Retry-After": "5"}, b"")] * 5
     assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
     assert [wait for wait in waits if wait] == [6, 7, 8, 9, 10]
+
+
+def test_a_longer_rate_limit_also_holds_who_already_waits():
+    turns, starts = lookup.Turns(), []
+
+    def wait():
+        turns.wait(lookup.Stop(lambda: False))
+        starts.append(time.monotonic())
+
+    turns.refused(1)
+    thread = threading.Thread(target=wait)
+    thread.start()
+    time.sleep(0.05)
+    until = time.monotonic() + 1.4
+    turns.refused(1.4)
+    thread.join(5)
+    assert starts[0] >= until
 
 
 def test_a_rate_limit_may_name_a_date(service):
@@ -347,12 +366,16 @@ def test_a_cancel_while_connecting_keeps_the_strings_back(service, monkeypatch):
         connect(connection)
 
     monkeypatch.setattr(HTTPConnection, "connect", slow)
+    sent, send = [], HTTPConnection.send
+    monkeypatch.setattr(
+        HTTPConnection, "send", lambda *arguments: send(*arguments) or sent.append(arguments)
+    )
     before = set(threading.enumerate())
     with pytest.raises(LookupFailed, match="Cancelled"):
         look_up(["FIXME"], service.url, 5, cancelled.is_set)
     for thread in set(threading.enumerate()) - before:
         thread.join(1)
-    assert not any(service.requests)
+    assert not sent
 
 
 def test_a_stuck_request_does_not_hold_up_the_next_lookup(service, monkeypatch):
@@ -418,3 +441,42 @@ def test_a_python_without_certificates_gets_them(monkeypatch, tmp_path, platform
     monkeypatch.setattr(lookup, "BUNDLES", (str(tmp_path / "none"), str(bundle), str(bundle)))
     lookup._context.__wrapped__()
     assert loaded == [str(bundle)] * loads
+
+
+def test_requests_not_sent_yet_respect_a_rate_limit(monkeypatch):
+    refused, starts = threading.Event(), {}
+
+    def send(body, url, timeout):
+        field = b"".join(body).decode().strip().strip('"')
+        starts.setdefault(field, []).append(time.monotonic())
+        if field == "first" and not refused.is_set():
+            refused.set()
+            raise HTTPError(url, 429, "", {"Retry-After": "1"}, None)
+        refused.wait(5)
+        time.sleep(0.05)
+        return json.dumps({"data": [{"string": field, "matched": False}]}).encode()
+
+    monkeypatch.setattr(lookup, "CONNECTIONS", 2)
+    monkeypatch.setattr(lookup, "MAX_BATCH", 1)
+    monkeypatch.setattr(lookup, "_send", send)
+    assert look_up(["first", "second", "third"], "http://limited", 5) == {}
+    later = sorted([starts["first"][1], starts["third"][0]])
+    assert later[0] - starts["first"][0] >= 1
+    assert later[1] - later[0] >= 1
+
+
+@pytest.mark.parametrize("families", [None, [], ["a"]])
+def test_a_match_with_another_number_of_families_is_refused(service, families):
+    entry = {"string": "FIXME", "matched": True, "families": families, "family_count": 2}
+    body = json.dumps({"data": [entry]}).encode()
+    service.failures = [(200, {}, body)]
+    with pytest.raises(LookupFailed):
+        look_up(["FIXME"], service.url, 5)
+
+
+@pytest.mark.parametrize("coding", ["GZip", "x-gzip"])
+def test_the_name_of_the_compression_is_read_like_a_browser_does(service, coding):
+    entry = {"string": "FIXME", "matched": True, "families": ["a"]}
+    body = gzip.compress(json.dumps({"data": [entry]}).encode())
+    service.failures = [(200, {"Content-Encoding": coding}, body)]
+    assert look_up(["FIXME"], service.url, 5)["FIXME"].families == ("a",)

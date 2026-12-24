@@ -122,3 +122,46 @@ def test_color_follows_the_family_count(families, expected):
 
 def test_printable_neutralises_control_and_bidi_characters():
     assert printable("a\r\n\u202eexe.txt 💎") == "a\\r\\n\\u202eexe.txt 💎"
+
+
+def test_a_filter_by_family_never_becomes_a_search_for_the_text():
+    member = Row(1, "ASCII", "member", True, match(1), 95.0, 0)
+    family = member.match.families[0]
+    literal = Row(2, "ASCII", f"family:{family}", True, None, 100.0, 0)
+    assert select([member, literal], Filter(text=f"family:{family}")) == [member]
+    assert select([member, literal], Filter(text=f"family:{family}", min_score=96)) == []
+
+
+def test_the_ranking_does_not_depend_on_the_order_of_the_strings():
+    def ranked(order):
+        rows = []
+        for at in order:
+            names = (("a", "b")[at // 3],) + tuple(
+                f"{at}.{i}" for i in range((0, 0, 13, 1, 2, 7)[at])
+            )
+            found = Match(names, (), (), ())
+            rows.append(Row(at, "ASCII", str(at), True, found, score(found), 0))
+        return [entry for entry in rank_families(rows) if entry.family in "ab"]
+
+    first = ranked(range(6))
+    assert [entry.score for entry in first] == [249.3, 249.3]
+    assert first == ranked([1, 2, 0, 4, 5, 3]) == ranked([5, 4, 3, 2, 1, 0])
+    assert [entry.family for entry in first] == ["a", "b"]
+
+
+def test_strings_with_the_same_match_share_the_work():
+    class Names(tuple):
+        visits = 0
+
+        def __iter__(self):
+            self.visits += 1
+            return super().__iter__()
+
+        __add__ = None
+
+    names = Names(("one", "two"))
+    found = Match(names, ("library",), (), ())
+    rows = [Row(at, "ASCII", "text", True, found, 90.48, 0) for at in range(100)]
+    assert rank_families(rows)[0] == ("one", 9048.0, 100)
+    assert select(rows, Filter(duplicates=True, text="LIBRARY")) == rows
+    assert names.visits < 10

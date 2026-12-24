@@ -1,8 +1,10 @@
 """Runs the script in a real Ghidra, if GHIDRA_INSTALL_DIR names one. Needs a display."""
 
 import os
+import runpy
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -71,6 +73,10 @@ def dialog(tool, program):
     dialog.close()
 
 
+def key(program, offset=0):
+    return int(program.getAddressMap().getKey(program.getMinAddress().add(offset), False))
+
+
 def cells(dialog, count):
     end = time.monotonic() + 30
     while dialog.isBusy() or dialog.getRowCount() < count:
@@ -110,7 +116,7 @@ def test_script(tool, program, dialog, service):
     options.setBoolean("Show duplicates", True)
     run(script)
     assert script.ended == [True]
-    assert "3 shown, 3 known, 3 strings in total" in script.printed
+    assert script.printed[-1].startswith("3 shown, 3 known, 3 strings in total\n")
     rows = cells(dialog, 3)
     assert [row["String"] for row in rows] == ["FIXME"] * 3
     assert {row["Location"] for row in rows} == {"00001000", "00001010", "00001020"}
@@ -157,33 +163,50 @@ def test_a_failure_is_shown_with_a_title(tool, program, service, monkeypatch):
     assert "HTTP 500" in shown[0][3]
 
 
-def test_a_program_closed_while_the_table_is_built(program, dialog):
-    from malpedia_flossed_plugin.core.strings import Row
-    from malpedia_flossed_plugin.ghidra.table import show
+def test_a_program_closed_while_the_table_is_built(program, dialog, monkeypatch):
+    from javax.swing import SwingUtilities
 
-    row = Row(0, "ASCII", "text", True, None, 100.0, 0)
-    show(dialog, [row], {0: program.getMinAddress()}, lambda: True)
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra import table
+
+    on_swing = []
+    set_up = table._set_up
+    monkeypatch.setattr(
+        table,
+        "_set_up",
+        lambda *arguments: (
+            on_swing.append(SwingUtilities.isEventDispatchThread()) or set_up(*arguments)
+        ),
+    )
+    row = Row(key(program), "ASCII", "text", True, None, 100.0, 0)
+    table.show(dialog, [row], program.getAddressMap(), lambda: True)
     assert not dialog.isShowing()
+    assert on_swing == [True]
 
 
 def test_a_cut_off_cell_shows_its_text_on_hovering(program, dialog):
     from java.awt.event import MouseEvent
+    from javax.swing import SwingUtilities
 
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import show
 
     text = "4d5a" * 100
-    row = Row(0, "ASCII", text, True, None, 100.0, 0)
-    show(dialog, [row], {0: program.getMinAddress()}, lambda: False)
+    row = Row(key(program), "ASCII", text, True, None, 100.0, 0)
+    show(dialog, [row], program.getAddressMap(), lambda: False)
+    cells(dialog, 1)
     table = dialog.getTable()
+    shown = []
 
-    def hovered():
+    def hover():
         column = table.convertColumnIndexToView(table.getColumn("String").getModelIndex())
         cell = table.getCellRect(0, column, True)
         x, y = int(cell.getX()) + 5, int(cell.getY()) + 5
-        return MouseEvent(table, MouseEvent.MOUSE_MOVED, 0, 0, x, y, 0, False)
+        event = MouseEvent(table, MouseEvent.MOUSE_MOVED, 0, 0, x, y, 0, False)
+        shown.append(str(table.getToolTipText(event)))
 
-    wait_until(lambda: "4d5a4d5a" in str(table.getToolTipText(hovered())))
+    SwingUtilities.invokeAndWait(hover)
+    assert "4d5a4d5a" in shown[0]
     assert any("ToolTipManager" in str(listener) for listener in table.getMouseListeners())
 
 
@@ -196,12 +219,107 @@ def test_a_lookup_keeps_its_settings(tool):
     assert config.service_url == "http://first"
 
 
-def test_a_shortened_cell_says_so(tool):
+def test_only_a_string_too_long_to_look_up_is_shortened(tool):
+    from malpedia_flossed_plugin.core.lookup import MAX_FIELD
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import COLUMNS
 
-    text = "4d5a" * 10_000
-    assert COLUMNS[0][2](Row(0, "ASCII", text, True, None, 100, 0)) == text[:20_000] + " …"
+    text = "4" * MAX_FIELD
+    row = Row(0, "ASCII", text, True, None, 100, 0)
+    assert COLUMNS[0][2](row) == text
+    assert COLUMNS[0][2](row._replace(text=text + "5")) == text + " …"
+
+
+@pytest.mark.parametrize("shown_first", [False, True])
+def test_locations_follow_a_moved_program(tool, program, dialog, service, monkeypatch, shown_first):
+    from ghidra.program.model.data import StringDataType, StructureDataType
+
+    from malpedia_flossed_plugin.core import strings
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY
+    from malpedia_flossed_plugin.ghidra.run import run
+
+    structure = StructureDataType("names", 0)
+    for name in ("first", "second"):
+        structure.add(StringDataType.dataType, 6, name, None)
+    base = program.getMinAddress()
+    transaction = program.startTransaction("structure")
+    program.getMemory().setBytes(base.add(0x100), b"alpha\0bravo\0")
+    program.getListing().createData(base.add(0x100), structure)
+    program.endTransaction(transaction, True)
+
+    def move():
+        transaction = program.startTransaction("move")
+        program.setImageBase(program.getImageBase().add(0x30), True)
+        program.endTransaction(transaction, True)
+
+    def look_up(*arguments):
+        if not shown_first:
+            move()
+        return {}
+
+    monkeypatch.setattr(strings, "look_up", look_up)
+    options = tool.getOptions(CATEGORY)
+    options.setString("Service URL", service.url)
+    options.setBoolean("Show duplicates", True)
+    run(script_of(tool, program, dialog))
+    cells(dialog, 5)
+    if shown_first:
+        move()
+    model = dialog.getTable().getModel()
+    addresses = {str(model.getAddress(row)) for row in range(5)}
+    assert addresses == {"00001030", "00001040", "00001050", "00001130", "00001136"}
+
+
+def test_the_columns_keep_their_widths_in_any_order(dialog, program):
+    from javax.swing import SwingUtilities
+
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import WIDTHS, _set_widths, show
+
+    row = Row(key(program), "ASCII", "text", True, None, 100.0, 0)
+    show(dialog, [row], program.getAddressMap(), lambda: False)
+    model = dialog.getTable().getColumnModel()
+    columns = [model.getColumn(at) for at in range(model.getColumnCount())]
+
+    def rearrange():
+        for column in columns:
+            column.setPreferredWidth(140)
+        model.moveColumn(1, 3)
+        _set_widths(model)
+
+    SwingUtilities.invokeAndWait(rearrange)
+    widths = {str(column.getHeaderValue()): column.getPreferredWidth() for column in columns}
+    assert widths == WIDTHS
+
+
+def test_a_cancel_while_counting_prints_nothing(tool, program, monkeypatch):
+    from malpedia_flossed_plugin.ghidra import run
+
+    cancelled = []
+
+    class Rows(list):
+        def __iter__(self):
+            cancelled.append(True)
+            return super().__iter__()
+
+    monkeypatch.setattr(run, "analyze", lambda *arguments: Rows())
+    monkeypatch.setattr(run, "rank_families", lambda rows: [])
+    monkeypatch.setattr(run, "select", lambda rows, options: [])
+    script = script_of(tool, program, None, lambda: bool(cancelled))
+    script.askYesNo = lambda *arguments: True
+    run.run(script)
+    assert len(script.printed) == 1  # the message of the monitor
+
+
+def test_the_script_leaves_the_path_as_it_was(tool):
+    def fail():
+        raise RuntimeError("no program")
+
+    before = sys.path.copy()
+    script = Path(__file__).parents[2] / "ghidra_scripts" / "MalpediaFlossed.py"
+    with pytest.raises(RuntimeError, match="no program"):
+        runpy.run_path(str(script), {"this": SimpleNamespace(getCurrentProgram=fail)})
+    assert sys.path == before
 
 
 def test_every_column_sorts(program, dialog):
@@ -211,16 +329,24 @@ def test_every_column_sorts(program, dialog):
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import COLUMNS, show
 
-    base = program.getMinAddress()
+    first = key(program)
     count = 500
     rows = []
     for at in range(count):
         families = tuple(f"win.{at * number % 101}" for number in range(at % 5))
         match = Match(families, ("winapi",) * (at % 2), (), ()) if families else None
         rows.append(
-            Row(at, ("ASCII", "UTF-16")[at % 2], f"{at * 7919 % count}", True, match, at % 90, 0)
+            Row(
+                first + at,
+                ("ASCII", "UTF-16")[at % 2],
+                f"{at * 7919 % count}",
+                True,
+                match,
+                at % 90,
+                0,
+            )
         )
-    show(dialog, rows, {at: base.add(at) for at in range(count)}, lambda: False)
+    show(dialog, rows, program.getAddressMap(), lambda: False)
     expected = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
 
     def shows(name, values):
@@ -249,10 +375,10 @@ def test_a_second_column_sorts_equal_values(program, dialog):
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import show
 
-    base = program.getMinAddress()
+    first = key(program)
     texts = ["bbb", "a", "dddd", "cc"]
-    rows = [Row(at, "ASCII", text, True, None, 100.0, 0) for at, text in enumerate(texts)]
-    show(dialog, rows, {at: base.add(at) for at in range(4)}, lambda: False)
+    rows = [Row(first + at, "ASCII", text, True, None, 100.0, 0) for at, text in enumerate(texts)]
+    show(dialog, rows, program.getAddressMap(), lambda: False)
     table = dialog.getTable()
 
     def shown():
@@ -290,7 +416,7 @@ def test_an_unreadable_string_is_left_out(program):
     listing.createData(base.add(0x200), TerminatedUnicode32DataType.dataType)
     program.endTransaction(transaction, True)
     backend = GhidraBackend(program)
-    found = {str(backend.addresses[at]): text for at, _, text in backend.Strings()}
+    found = {str(backend.address_map.decodeAddress(at)): text for at, _, text in backend.Strings()}
     assert found["00001100"] == "??..."
     assert "00010ff0" not in found and "00001200" not in found
 

@@ -18,6 +18,7 @@ from typing import NamedTuple
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import (
+    HTTPHandler,
     HTTPRedirectHandler,
     HTTPSHandler,
     ProxyHandler,
@@ -44,8 +45,6 @@ BUNDLES = (
     "/etc/ssl/ca-bundle.pem",
 )
 
-# requests to a service that limits them start one after the other
-_turns: dict[str, threading.Lock] = {}
 _collector = threading.Lock()
 
 
@@ -64,14 +63,40 @@ class Stop(threading.Event):
 
 
 class Body(NamedTuple):
-    """Is asked for its content once connected, which may have taken a while."""
+    """Takes the way to stop along to the connection."""
 
     content: bytes
     stop: Stop
 
     def __iter__(self) -> Iterator[bytes]:
-        self.stop.check()
         yield self.content
+
+
+class Turns:
+    """Lets the requests to a service that limits them start one after the other."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = self._pause = 0.0
+
+    def wait(self, stop: Stop) -> None:
+        while not self._lock.acquire(timeout=0.1):
+            stop.check()
+        try:
+            stop.check()
+            if self._next > time.monotonic():
+                while (wait := self._next - time.monotonic()) > 0:
+                    stop.check(wait)
+                self._next = time.monotonic() + self._pause
+        finally:
+            self._lock.release()
+
+    def refused(self, pause: float) -> None:
+        self._pause = pause
+        self._next = max(self._next, time.monotonic() + pause)
+
+
+_turns: dict[str, Turns] = {}
 
 
 class Match(NamedTuple):
@@ -176,23 +201,16 @@ def _query(
 
 
 def _post(body: bytes, url: str, timeout: float, stop: Stop) -> bytes:
-    stop.check()
-    try:
-        return _send(Body(body, stop), url, timeout)
-    except HTTPError as error:
-        if not _is_short_limit(error):
-            raise
-        wait = _retry_after(error)
-    for attempt in range(1, ATTEMPTS + 1):
-        with _turns.setdefault(url, threading.Lock()):
-            # services that count whole seconds may ask for a little less than they need
-            stop.check(1.2 * wait + attempt - 1)
+    turns = _turns.setdefault(url, Turns())
+    for attempt in range(ATTEMPTS + 1):
+        turns.wait(stop)
         try:
             return _send(Body(body, stop), url, timeout)
         except HTTPError as error:
             if attempt == ATTEMPTS or not _is_short_limit(error):
                 raise
-            wait = _retry_after(error)
+            # services that count whole seconds may ask for a little less than they need
+            turns.refused(1.2 * _retry_after(error) + attempt)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -200,6 +218,30 @@ class _NoRedirect(HTTPRedirectHandler):
 
     def redirect_request(self, *arguments):
         return None
+
+
+class _StopOnceConnected:
+    def do_open(self, http_class, request, **arguments):
+        def make(*address, **options):
+            connection = http_class(*address, **options)
+            connect = connection.connect
+
+            def connect_and_check():
+                connect()
+                request.data.stop.check()
+
+            connection.connect = connect_and_check
+            return connection
+
+        return super().do_open(make, request, **arguments)
+
+
+class _HTTP(_StopOnceConnected, HTTPHandler):
+    pass
+
+
+class _HTTPS(_StopOnceConnected, HTTPSHandler):
+    pass
 
 
 class _NoLocalProxy(ProxyHandler):
@@ -225,7 +267,7 @@ def _context() -> ssl.SSLContext:
 
 
 def _opener():
-    return build_opener(_NoRedirect, _NoLocalProxy, HTTPSHandler(context=_context()))
+    return build_opener(_NoRedirect, _NoLocalProxy, _HTTP, _HTTPS(context=_context()))
 
 
 def _send(body: Body, url: str, timeout: float) -> bytes:
@@ -235,8 +277,10 @@ def _send(body: Body, url: str, timeout: float) -> bytes:
         "Content-Type": "text/csv",
         "User-Agent": "malpedia-flossed-plugin",
     }
-    with _opener().open(Request(url, body, headers), timeout=timeout) as response:
-        if response.headers["Content-Encoding"] == "gzip":
+    opener = _opener()
+    body.stop.check()
+    with opener.open(Request(url, body, headers), timeout=timeout) as response:
+        if response.headers.get("Content-Encoding", "").strip().lower() in ("gzip", "x-gzip"):
             response = gzip.GzipFile(fileobj=response)
         content = response.read(MAX_RESPONSE + 1)
     if len(content) > MAX_RESPONSE:
@@ -273,7 +317,10 @@ def _explain(error: HTTPError) -> str:
 
 
 def _match(entry: dict) -> Match:
-    return Match(*(_names(entry.get(key)) for key in Match._fields))
+    match = Match(*(_names(entry.get(key)) for key in Match._fields))
+    if entry.get("family_count", len(match.families)) != len(match.families):
+        raise ValueError("another number of families than announced")
+    return match
 
 
 def _names(values: list[str] | None) -> tuple[str, ...]:

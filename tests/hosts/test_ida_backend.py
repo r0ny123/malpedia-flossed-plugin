@@ -1,9 +1,12 @@
 """Tests how strings are read, with stand-ins for IDA's modules."""
 
+import importlib
 import sys
 from types import SimpleNamespace
 
 import pytest
+
+from malpedia_flossed_plugin.core.config import FlossedConfig
 
 BASE = 0x1000
 C, C_16, DECOMPILER = 0, 1, 0x10
@@ -99,15 +102,71 @@ def test_jumps_follow_a_rebased_program(ida, monkeypatch):
     from malpedia_flossed_plugin.ida.backend import IdaBackend
 
     backend = IdaBackend()
-    backend.Strings()
-    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: 0x5000)
+    shown = backend.Strings()[1][0]
+    # another string moves to the address of the first
+    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: BASE + 6)
     monkeypatch.setattr(
-        sys.modules[IdaBackend.__module__], "_read", lambda strings: [(0x5006, "", "")]
+        sys.modules[IdaBackend.__module__], "_read", lambda strings: [(BASE + 6, "", "")]
     )
-    backend.Strings()  # the panel keeps the previous rows if this lookup fails
-    for address in (BASE + 6, 0x5006):
+    # the panel keeps the previous rows if this lookup fails
+    for address, target in ((backend.Strings()[0][0], BASE + 6), (shown, BASE + 12)):
         backend.jump_to(address)
-        assert ida.calls[-1] == 0x5006
+        assert ida.calls[-1] == target
+
+
+def test_a_failed_refresh_of_the_strings_window_closes_the_wait_box(ida, monkeypatch):
+    from malpedia_flossed_plugin.ida.backend import IdaBackend
+
+    def fail(title):
+        raise RuntimeError("refresh")
+
+    window = sys.modules["ida_kernwin"]
+    monkeypatch.setattr(window, "find_widget", lambda title: "w")
+    monkeypatch.setattr(window, "refresh_chooser", fail)
+    monkeypatch.setattr(window, "hide_wait_box", lambda: ida.calls.append("hide"))
+    with pytest.raises(RuntimeError, match="refresh"):
+        IdaBackend().Strings()
+    assert ida.calls[-1] == "hide"
+
+
+def test_settings_that_cannot_be_saved_never_start_a_lookup(monkeypatch):
+    stored = {"service_url": "http://one", "request_timeout": "30", "auto_analyze": True}
+
+    def save(name, value):
+        if name == "request_timeout":
+            raise OSError("read-only")
+        stored[name] = value
+
+    class Form:
+        StringInput = ChkGroupControl = lambda *arguments, value, **options: SimpleNamespace(
+            value=value
+        )
+
+        def __init__(self, text, controls):
+            self.url, self.timeout, self.flags = controls.values()
+            self.Compile = self.Free = lambda: None
+
+        def Execute(self):
+            self.url.value = "http://two"
+            return 1
+
+    warnings = []
+    window = SimpleNamespace(
+        ASKBTN_YES=1, Form=Form, PluginForm=object, action_handler_t=object, warning=warnings.append
+    )
+    settings = SimpleNamespace(config=FlossedConfig(stored.get), save_setting=save)
+    monkeypatch.setitem(sys.modules, "ida_kernwin", window)
+    monkeypatch.setitem(
+        sys.modules,
+        "ida_idaapi",
+        SimpleNamespace(plugin_t=object, plugmod_t=object, PLUGIN_MULTI=1),
+    )
+    monkeypatch.setitem(sys.modules, "malpedia_flossed_plugin.ida.config", settings)
+    name = "malpedia_flossed_plugin.ida.ida_malpedia_flossed"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    importlib.import_module(name).edit_settings()
+    sys.modules.pop(name)
+    assert warnings and not stored["auto_analyze"]
 
 
 def test_any_failure_to_read_the_settings_means_the_defaults(monkeypatch):

@@ -37,6 +37,8 @@ jobs:
       max-parallel: 1
       matrix:
         version: ["9.2", "9.5"]
+    env:
+      FLOSSED_CONFIGURED: http://127.0.0.1:9/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,5 +79,5 @@ jobs:
       - name: Install the plugin
         run: |
           python scripts/ida/package_plugin.py plugin.zip
-          hcli plugin install plugin.zip --config service_url=http://127.0.0.1:9/
+          hcli plugin install plugin.zip --config "service_url=${FLOSSED_CONFIGURED}"
       - run: xvfb-run -a python -m pytest --tb=short tests/ida_app

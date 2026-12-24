@@ -1,7 +1,9 @@
+import gc
 import os
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -156,7 +158,7 @@ def test_the_public_service_is_only_used_after_the_notice(application, monkeypat
     widget = FlossedWidget(Backend(), FlossedConfig(), lambda: None)
     widget.analyze()
     assert widget._analyze.isEnabled()
-    assert widget._task is None
+    assert widget._status.text() == "Not analyzed yet"
     assert widget._may_send(FlossedConfig())
     assert widget._may_send(FlossedConfig())
 
@@ -412,3 +414,103 @@ def test_copy(application, widget, host_has_the_shortcut):
     QTest.keyClick(widget._details, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     assert application.clipboard().text() == widget._details.toPlainText()
     widget.setParent(None)
+
+
+def test_a_start_by_hand_replaces_the_one_on_open(application, monkeypatch):
+    release, started, sent = threading.Event(), [], []
+
+    def strings(is_cancelled):
+        started.append(is_cancelled)
+        release.wait(5)
+        yield 0x1000, "ASCII", "FIXME"
+
+    monkeypatch.setattr(lookup, "_send", lambda *arguments: sent.append(arguments))
+    backend = Backend()
+    backend.Strings = strings
+    config = FlossedConfig({"service_url": "http://private", "auto_analyze": True}.get)
+    widget = FlossedWidget(backend, config, lambda: None)
+    widget.show()
+    widget.analyze()
+    QTest.qWait(50)
+    widget._cancel.trigger()
+    release.set()
+    wait_until(widget._analyze.isEnabled)
+    QTest.qWait(50)
+    assert (len(started), sent) == (1, [])
+    shiboken6.delete(widget)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_panel_may_be_deleted_while_the_host_collects(application, config, monkeypatch, fails):
+    def strings(is_cancelled):
+        shiboken6.delete(widget)
+        if fails:
+            raise RuntimeError("closed")
+        return []
+
+    backend = Backend()
+    backend.Strings = strings
+    widget = FlossedWidget(backend, config, lambda: None)
+    widget.analyze()
+    assert not shiboken6.isValid(widget)
+
+
+def test_enter_with_another_modifier_belongs_to_the_host(application, widget):
+    window = QtWidgets.QMainWindow()
+    window.setCentralWidget(widget)
+    used = []
+    action = QAction("Host", window, shortcut=QKeySequence("Ctrl+Return"))
+    action.triggered.connect(lambda: used.append("host"))
+    window.addAction(action)
+    window.show()
+    assert QTest.qWaitForWindowActive(window)
+    widget._table.selectRow(0)
+    widget._table.setFocus()
+    QTest.keyClick(widget._table, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert (used, widget._backend.jumps) == (["host"], [])
+    QTest.keyClick(widget._table, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+    assert widget._backend.jumps == [0x2000]
+    widget.setParent(None)
+
+
+def test_typing_in_the_table_filters(widget):
+    widget.show()
+    assert QTest.qWaitForWindowActive(widget)
+    widget._table.setFocus()
+    QTest.keyClicks(QtWidgets.QApplication.focusWidget(), "p")
+    QTest.keyClicks(QtWidgets.QApplication.focusWidget(), "ragma")
+    assert widget._search.text() == "pragma"
+    widget._table.setFocus()
+    QTest.keyClick(widget._table, Qt.Key.Key_Space)
+    assert widget._search.text() == "pragma"
+
+
+def test_a_filter_is_never_cut_off(widget):
+    text = "4" * 200_000
+    widget._search.setText(text)
+    assert widget._search.text() == text
+
+
+def test_the_details_tell_an_escape_from_a_control_character(widget):
+    details = []
+    for text in ("a\nb", "a\\nb"):
+        row = panel.Row(0, "ASCII", text, True, None, 100.0, 0)
+        widget._show_results(([row], []))
+        widget._table.selectRow(0)
+        details.append(widget._details.toPlainText().splitlines())
+    assert details[0][0] == details[1][0] == "a\\nb"
+    assert details[0] != details[1]
+
+
+def test_a_replaced_result_is_released(widget):
+    class Text(str):
+        pass
+
+    text = Text("text")
+    gone = weakref.ref(text)
+    for value in (text, "other"):
+        widget._show_results(([panel.Row(0, "ASCII", value, True, None, 100.0, 0)], []))
+        widget._table.selectRow(0)
+    del text, value
+    gc.collect()
+    assert gone() is None

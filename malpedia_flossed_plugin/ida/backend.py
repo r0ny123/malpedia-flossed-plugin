@@ -15,11 +15,10 @@ is_synthetic = getattr(
 
 
 class IdaBackend:
-    def __init__(self):
-        self._bases = {}
-
     def Strings(self, is_cancelled=None) -> list[tuple[int, str, str]]:
         """Collect C and UTF-16 strings; IDA's own defaults leave UTF-16 out."""
+        # the panel keeps these addresses even if a later lookup fails
+        address_type = type("Address", (int,), {"__slots__": (), "base": ida_nalt.get_imagebase()})
         options = ida_strlist.get_strlist_options()
         saved = list(options.strtypes), options.minlen
         ida_kernwin.show_wait_box("HIDECANCEL\nCollecting strings")
@@ -27,23 +26,23 @@ class IdaBackend:
             options.strtypes = list(TYPES)
             options.minlen = 4
             found = _read(idautils.Strings())
-            addresses = (address for address, _, _ in found)
-            self._bases |= dict.fromkeys(addresses, ida_nalt.get_imagebase())
-            return found
+            return [(address_type(address), kind, text) for address, kind, text in found]
         finally:
             options.strtypes, options.minlen = saved
-            if ida_kernwin.find_widget("Strings"):
-                # the window crashes IDA if it finds the list cleared
-                ida_strlist.build_strlist()
-                ida_kernwin.refresh_chooser("Strings")
-            else:
-                # IDA builds it again when something needs it
-                ida_strlist.clear_strlist()
-            ida_kernwin.hide_wait_box()
+            try:
+                if ida_kernwin.find_widget("Strings"):
+                    # the window crashes IDA if it finds the list cleared
+                    ida_strlist.build_strlist()
+                    ida_kernwin.refresh_chooser("Strings")
+                else:
+                    # IDA builds it again when something needs it
+                    ida_strlist.clear_strlist()
+            finally:
+                ida_kernwin.hide_wait_box()
 
     def jump_to(self, address: int) -> None:
         # starting the debugger may have moved the program
-        ida_kernwin.jumpto(address + ida_nalt.get_imagebase() - self._bases[address])
+        ida_kernwin.jumpto(address + ida_nalt.get_imagebase() - address.base)
 
 
 def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:

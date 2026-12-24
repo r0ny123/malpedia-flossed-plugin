@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import chain, islice
+from operator import attrgetter
 from typing import NamedTuple
 
 from .config import FlossedConfig
@@ -26,6 +27,7 @@ COLORS = (
     (100, (0xFF, 0x40, 0x00)),
 )
 COMMON_COLOR = (0xFF, 0x00, 0x00)
+MATCH = attrgetter("match")
 
 _VALID = re.compile(r"[ -~\t\r\n]+")
 _READABLE = re.compile(r"[ A-Za-z0-9()._-]+")
@@ -104,7 +106,12 @@ def analyze(
         return [Row(address, kind, text, *verdicts[text]) for address, kind, text in strings]
 
 
-def select(rows: Iterable[Row], options: Filter) -> list[Row]:
+def select(rows: list[Row], options: Filter) -> list[Row]:
+    needle = options.text.casefold()
+    members = set()
+    if needle.startswith(FAMILY):
+        family = needle.removeprefix(FAMILY).strip()
+        members = _matches_with(rows, family.__eq__, "families")
     rows = [
         row
         for row in rows
@@ -117,50 +124,56 @@ def select(rows: Iterable[Row], options: Filter) -> list[Row]:
     if not options.duplicates:
         seen = set()
         rows = [row for row in rows if not (row.text in seen or seen.add(row.text))]
-    needle = options.text.casefold()
-    if needle.startswith(FAMILY):
-        family = needle.removeprefix(FAMILY).strip()
-        of_family = [
-            row
-            for row in rows
-            if row.match and family in (name.casefold() for name in row.match.families)
-        ]
-        if of_family:
-            return of_family
-    if needle:
-        matches = [row.match for row in rows if row.match]
-        names = set().union(*(match.families + match.tags for match in matches))
-        absent = {name for name in names if needle in name.casefold()}.isdisjoint
-        rows = [
-            row
-            for row in rows
-            if needle in row.text.casefold()
-            or (row.match and not (absent(row.match.families) and absent(row.match.tags)))
-        ]
+    if members:
+        rows = [row for row in rows if id(row.match) in members]
+    elif needle:
+        named = _matches_with(rows, lambda name: needle in name, "families", "tags")
+        rows = [row for row in rows if needle in row.text.casefold() or id(row.match) in named]
     return rows
 
 
-def rank_families(rows: Iterable[Row]) -> list[FamilyScore]:
+def _by_match(rows: list[Row]) -> dict[int, Row]:
+    """Return one row for each match, by its id. Rows of the same string share the match."""
+    found = dict(zip(map(id, map(MATCH, rows)), rows, strict=True))
+    found.pop(id(None), None)
+    return found
+
+
+def _matches_with(rows: list[Row], is_wanted: Callable[[str], bool], *fields: str) -> set[int]:
+    """Return the ids of the matches that have a wanted name in one of the fields."""
+    matches = {key: row.match for key, row in _by_match(rows).items()}
+    found = set()
+    for field in map(attrgetter, fields):
+        names = set().union(*map(field, matches.values()))
+        if wanted := {name for name in names if is_wanted(name.casefold())}:
+            is_absent = wanted.isdisjoint
+            found |= {key for key, match in matches.items() if not is_absent(field(match))}
+    return found
+
+
+def rank_families(rows: list[Row]) -> list[FamilyScore]:
     """Add up the scores of all strings by family."""
-    # strings with as many families have the same score, so each group only needs counting
+    occurrences = Counter(map(id, map(MATCH, rows)))
+    # families of strings with the same score and number of occurrences only need counting
     groups = defaultdict(list)
-    for row in rows:
-        if row.match:
-            groups[row.score].append(row.match.families)
+    for key, row in _by_match(rows).items():
+        groups[row.score, occurrences[key]].append(row.match.families)
     totals: dict[str, list] = {}
-    for rarity, families in groups.items():
+    for (rarity, times), families in groups.items():
+        # whole numbers, because the sum of fractions depends on their order
+        hundredths = round(100 * rarity) * times
         for family, count in Counter(chain.from_iterable(families)).items():
-            total = totals.setdefault(family, [0.0, 0])
-            total[0] += rarity * count
-            total[1] += count
-    ranking = [FamilyScore(family, *total) for family, total in totals.items()]
+            total = totals.setdefault(family, [0, 0])
+            total[0] += hundredths * count
+            total[1] += times * count
+    ranking = [FamilyScore(family, total / 100, count) for family, (total, count) in totals.items()]
     return sorted(ranking, key=lambda entry: (-entry.score, entry.family))
 
 
-def preview(text: str) -> str:
+def preview(text: str, limit: int = MAX_SHOWN) -> str:
     """The hosts need many seconds to lay out a text of megabytes."""
-    shown = printable(text[: MAX_SHOWN + 1])
-    return shown if len(shown) <= MAX_SHOWN else shown[:MAX_SHOWN] + " …"
+    shown = printable(text[: limit + 1])
+    return shown if len(shown) <= limit else shown[:limit] + " …"
 
 
 def printable(text: str) -> str:

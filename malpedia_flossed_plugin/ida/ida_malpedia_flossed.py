@@ -49,6 +49,8 @@ BUTTON YES* Save
     form.Compile()
     try:
         if form.Execute() == ida_kernwin.ASKBTN_YES:
+            # off until the rest is saved, in case that fails
+            save_setting("auto_analyze", False)
             save_setting("service_url", form.url.value)
             save_setting("request_timeout", form.timeout.value)
             save_setting("auto_analyze", bool(form.flags.value))

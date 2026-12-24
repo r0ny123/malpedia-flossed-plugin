@@ -20,10 +20,11 @@ class BinjaBackend:
 
     def Strings(self, is_cancelled: Callable[[], bool]) -> Iterator[tuple[int, str, str]]:
         view = self._view
-        while view.analysis_info.state not in (AnalysisState.IdleState, AnalysisState.HoldState):
-            if is_cancelled():
-                return
+        ended = (AnalysisState.IdleState, AnalysisState.HoldState)
+        while not is_cancelled() and view.analysis_info.state not in ended:
             time.sleep(0.2)
+        if is_cancelled():
+            return
         # a read takes longer than everything else about a string, so neighbours share one
         chunk, base = b"", 0
         for string in view.strings:
@@ -32,14 +33,23 @@ class BinjaBackend:
                 base, offset = string.start, 0
                 chunk = view.read(base, max(CHUNK, size))
                 if len(chunk) < size and len(chunk := view.read(base, size)) < size:
+                    if is_cancelled():
+                        return
                     continue
             kind = TYPES.get(string.type, "")
             # Binary Ninja finds little-endian strings only, whatever the architecture
             encoding = f"{kind}-LE" if kind in ("UTF-16", "UTF-32") else "UTF-8"
             yield string.start, kind, chunk[offset : offset + size].decode(encoding, "replace")
+        if is_cancelled():
+            return
         for string in view.derived_strings:
-            if string.location:
-                yield string.location.address, "derived", str(string.value)
+            if is_cancelled():
+                return
+            places = (
+                [string.location] if string.location else view.get_derived_string_code_refs(string)
+            )
+            for address in {place.address for place in places}:
+                yield address, "derived", str(string.value)
 
     def jump_to(self, address: int) -> None:
         view = self._view

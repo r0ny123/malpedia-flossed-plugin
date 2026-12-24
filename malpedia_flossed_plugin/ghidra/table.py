@@ -2,15 +2,17 @@ import time
 
 from docking.widgets.table import TableSortState
 from ghidra.app.tablechooser import AddressableRowObject, ColumnDisplay, TableChooserDialog
+from ghidra.program.database.map import AddressMap
 from ghidra.program.model.address import Address
-from java.lang import Boolean, Class, Comparable, Double, Integer, Object, String, Void
+from java.lang import Boolean, Class, Comparable, Double, Integer, Long, Object, String, Void
 from java.lang.invoke import MethodHandleProxies, MethodHandles, MethodType
 from java.lang.reflect import InvocationHandler, Method, Proxy
 from java.util import Arrays, Comparator, IdentityHashMap, Objects
 from java.util.function import Consumer
 from javax.swing import SwingUtilities, ToolTipManager
-from jpype import JArray, JDouble, JImplements, JInt, JOverride
+from jpype import JArray, JDouble, JImplements, JInt, JLong, JOverride
 
+from ..core.lookup import MAX_FIELD
 from ..core.strings import Row, preview
 
 signature = MethodType.methodType
@@ -94,23 +96,28 @@ def _proxies(handler, *interfaces):
     return lambda: Proxy.newProxyInstance(loader, kinds, handler)
 
 
-def _items(addresses: list) -> tuple[list, IdentityHashMap]:
+def _items(keys: list[int], address_map) -> tuple[list, IdentityHashMap]:
     """Return the rows for Ghidra, all Java, and the position of each.
+
+    They look up their address every time, because the program may be moved.
 
     Ghidra compares the rows themselves where the sorted columns are equal. They keep the order
     of the addresses if the highest comes first.
     """
-    positions = IdentityHashMap(2 * len(addresses))
+    positions = IdentityHashMap(2 * len(keys))
     position = _position(positions)
     number = position.asType(signature(Integer.TYPE, OBJECT))
     same = LOOKUP.findStatic(Objects.class_, "equals", signature(Boolean.TYPE, OBJECT, OBJECT))
     compare = MethodHandles.filterArguments(COMPARE, 0, number, number)
     swapped = JArray(JInt)([1, 0])
+    decode = signature(Address.class_, Long.TYPE)
+    decode = LOOKUP.findVirtual(AddressMap.class_, "decodeAddress", decode).bindTo(address_map)
+    address = MethodHandles.filterReturnValue(_element(JArray(JLong)(keys), positions), decode)
     handler = MethodHandles.empty(INVOKE)
     for owner, name, answer in (
         (Object, "hashCode", number),
         (Object, "equals", MethodHandles.filterArguments(same, 0, position, position)),
-        (AddressableRowObject, "getAddress", _element(JArray(Address)(addresses), positions)),
+        (AddressableRowObject, "getAddress", address),
         (
             Comparable,
             "compareTo",
@@ -120,14 +127,14 @@ def _items(addresses: list) -> tuple[list, IdentityHashMap]:
         parameters = [OBJECT] * (answer.type().parameterCount() - 1)
         handler = _answer(owner.class_.getMethod(name, *parameters), answer, handler)
     make = _proxies(handler, AddressableRowObject, Comparable)
-    items = [make() for _ in addresses]
+    items = [make() for _ in keys]
     for at, item in enumerate(items):
         positions.put(item, Integer(at))
     return items, positions
 
 
 COLUMNS = (
-    ("String", String, lambda row: preview(row.text)),
+    ("String", String, lambda row: preview(row.text, MAX_FIELD)),
     ("Families", Integer, lambda row: row.family_count),
     ("Score", Double, lambda row: row.score),
     ("Tags", String, lambda row: ", ".join(sorted(row.match.tags)) if row.match else ""),
@@ -138,22 +145,22 @@ COLUMNS = (
     ),
     ("Type", String, lambda row: row.type),
 )
-WIDTHS = (100, 335, 80, 85, 90, 220, 85)
+WIDTHS = {
+    "Location": 100,
+    "String": 335,
+    "Families": 80,
+    "Score": 85,
+    "Tags": 90,
+    "Family names": 220,
+    "Type": 85,
+}
 
 
-def show(dialog, rows: list[Row], addresses: dict, is_cancelled) -> None:
+def show(dialog, rows: list[Row], address_map, is_cancelled) -> None:
     rows = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
-    items, positions = _items([addresses[row.address] for row in rows])
-    for column in COLUMNS:
-        dialog.addCustomColumn(_column(*column, rows, positions))
-    table = dialog.getTable()
-    # Ghidra's own text for the whole table hides the full text of a cell
-    table.setToolTipText(None)
-    ToolTipManager.sharedInstance().registerComponent(table)
-    # Ghidra's hidden columns come before these or after, depending on its version
-    score = table.getColumn("Score").getModelIndex()
-    dialog.setPreferredSize(sum(WIDTHS), 500)
-    dialog.setSortState(TableSortState.createDefaultSortState(score, False))
+    items, positions = _items([row.address for row in rows], address_map)
+    columns = [_column(*column, rows, positions) for column in COLUMNS]
+    SwingUtilities.invokeAndWait(lambda: _set_up(dialog, columns))
     _add_all(dialog, items)
     if is_cancelled():  # also if the program was closed
         dialog.close()
@@ -161,7 +168,20 @@ def show(dialog, rows: list[Row], addresses: dict, is_cancelled) -> None:
     dialog.show()
     # Ghidra restores the columns 250 ms after opening: evenly, until the user has resized one
     time.sleep(0.5)
-    SwingUtilities.invokeLater(lambda: _set_widths(table.getColumnModel()))
+    SwingUtilities.invokeLater(lambda: _set_widths(dialog.getTable().getColumnModel()))
+
+
+def _set_up(dialog, columns: list) -> None:
+    for column in columns:
+        dialog.addCustomColumn(column)
+    table = dialog.getTable()
+    # Ghidra's own text for the whole table hides the full text of a cell
+    table.setToolTipText(None)
+    ToolTipManager.sharedInstance().registerComponent(table)
+    # Ghidra's hidden columns come before these or after, depending on its version
+    score = table.getColumn("Score").getModelIndex()
+    dialog.setPreferredSize(sum(WIDTHS.values()), 500)
+    dialog.setSortState(TableSortState.createDefaultSortState(score, False))
 
 
 def _add_all(dialog, items: list) -> None:
@@ -176,5 +196,5 @@ def _set_widths(model) -> None:
     columns = [model.getColumn(index) for index in range(model.getColumnCount())]
     current = [column.getPreferredWidth() for column in columns[1:]]
     if len(columns) == len(WIDTHS) and max(current) - min(current) < 50:
-        for column, width in zip(columns, WIDTHS, strict=True):
-            column.setPreferredWidth(width)
+        for column in columns:
+            column.setPreferredWidth(WIDTHS[str(column.getHeaderValue())])
