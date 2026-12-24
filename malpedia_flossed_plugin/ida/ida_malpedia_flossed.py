@@ -47,11 +47,15 @@ BUTTON YES* Save
         },
     )
     form.Compile()
-    if form.Execute() == ida_kernwin.ASKBTN_YES:
-        save_setting("service_url", form.url.value)
-        save_setting("request_timeout", form.timeout.value)
-        save_setting("auto_analyze", bool(form.flags.value))
-    form.Free()
+    try:
+        if form.Execute() == ida_kernwin.ASKBTN_YES:
+            save_setting("service_url", form.url.value)
+            save_setting("request_timeout", form.timeout.value)
+            save_setting("auto_analyze", bool(form.flags.value))
+    except Exception as error:
+        ida_kernwin.warning(f"Cannot save the settings: {error}")
+    finally:
+        form.Free()
 
 
 class Action(ida_kernwin.action_handler_t):

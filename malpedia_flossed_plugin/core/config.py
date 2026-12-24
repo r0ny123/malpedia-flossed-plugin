@@ -59,6 +59,10 @@ class FlossedConfig:
             value = None
         return _DEFAULTS[key] if value is None or value == "" else value
 
+    def snapshot(self) -> "FlossedConfig":
+        """Return the current settings, unaffected by later changes."""
+        return FlossedConfig({key: self._get(key) for key in _DEFAULTS}.__getitem__)
+
     @property
     def service_url(self) -> str:
         return str(self._get("service_url")).strip()
@@ -67,7 +71,7 @@ class FlossedConfig:
     def request_timeout(self) -> float:
         try:
             timeout = float(self._get("request_timeout"))
-        except ValueError:
+        except (ValueError, TypeError, OverflowError):
             timeout = 0
         return timeout if 0 < timeout <= 3600 else float(_DEFAULTS["request_timeout"])
 

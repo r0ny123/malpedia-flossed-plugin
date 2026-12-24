@@ -1,3 +1,5 @@
+from ghidra.util import Msg
+
 from ..core.config import PRIVACY_NOTICE
 from ..core.lookup import LookupFailed
 from ..core.strings import analyze, rank_families, select
@@ -12,7 +14,7 @@ def run(script) -> None:
     """Runs on the script's own thread, so Ghidra stays usable during the lookup."""
     program = script.getCurrentProgram()
     if program is None:
-        script.popup("Open a program first.")
+        Msg.showWarn(None, None, TITLE, "Open a program first.")
         return
     config, options = load(script.getState().getTool())
     if config.uses_public_service and not config.auto_analyze:
@@ -26,13 +28,14 @@ def run(script) -> None:
         rows = analyze(backend.Strings(), config, is_cancelled)
     except LookupFailed as error:
         if not is_cancelled():
-            script.popup(str(error))
+            Msg.showWarn(None, None, TITLE, str(error))
         return
+    ranking = rank_families(rows)
+    shown = select(rows, options)
     if is_cancelled():
         return
     known = sum(row.match is not None for row in rows)
-    shown = select(rows, options)
     script.println(f"{len(shown)} shown, {known} known, {len(rows)} strings in total")
-    for entry in rank_families(rows)[:20]:
+    for entry in ranking[:20]:
         script.println(f"{entry.score:>11.2f}  {entry.family} ({entry.strings} strings)")
-    show(script.createTableChooserDialog(TITLE, None), shown, backend.addresses)
+    show(script.createTableChooserDialog(TITLE, None), shown, backend.addresses, is_cancelled)

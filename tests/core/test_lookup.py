@@ -3,10 +3,10 @@ import gzip
 import threading
 import time
 import tracemalloc
+from http.client import HTTPConnection
 from itertools import chain
 from types import SimpleNamespace
 from urllib.error import HTTPError
-from urllib.request import HTTPSHandler
 
 import pytest
 
@@ -56,7 +56,7 @@ def test_matches_found_before_an_error_are_not_returned(held):
 
     held.release.set()
     held.on_send = refuse
-    held.answer = lambda: b'{"data": [{"matched": true, "string": "FIXME"}]}'
+    held.answer = lambda body: b'{"data": [{"matched": true, "string": "FIXME"}]}'
     with pytest.raises(LookupFailed, match="refused"):
         look_up(["FIXME", "last"], "http://service", 5)
 
@@ -77,6 +77,18 @@ def test_compressed_answers(service, monkeypatch):
     tracemalloc.stop()
 
 
+@pytest.mark.parametrize("end", [None, -8])
+def test_compressed_answers_are_read_to_the_end(service, end):
+    body = b'{"data": [{"matched": false, "string": "FIXME"}]}'
+    members = gzip.compress(body[:9]) + gzip.compress(body[9:])
+    service.failures = [(200, {"Content-Encoding": "gzip"}, members[:end])]
+    if end is None:
+        assert look_up(["FIXME"], service.url, 5) == {}
+    else:
+        with pytest.raises(LookupFailed, match="end-of-stream"):
+            look_up(["FIXME"], service.url, 5)
+
+
 def test_a_smaller_body_limit_halves_the_batch(service):
     service.max_body = 40
     assert set(look_up(["a" * 30, "b" * 30, "FIXME"], service.url, 5)) == {"FIXME"}
@@ -84,12 +96,50 @@ def test_a_smaller_body_limit_halves_the_batch(service):
         look_up(["a" * 50], service.url, 5)
 
 
-def test_a_short_rate_limit_is_waited_out(service):
+def test_a_short_rate_limit_is_waited_out(service, monkeypatch):
+    monkeypatch.setattr(lookup, "ATTEMPTS", 2)
     service.failures = [(429, {"Retry-After": "0"}, b"")] * lookup.ATTEMPTS
     assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
     service.failures = [(429, {"Retry-After": "0"}, b"")] * (lookup.ATTEMPTS + 1)
     with pytest.raises(LookupFailed, match="429"):
         look_up(["FIXME"], service.url, 5)
+
+
+def test_the_waits_for_a_rate_limit_grow(service, monkeypatch):
+    waits = []
+    monkeypatch.setattr(lookup.Stop, "check", lambda stop, wait=0: waits.append(wait))
+    service.failures = [(429, {"Retry-After": "5"}, b"")] * 5
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+    assert [wait for wait in waits if wait] == [6, 7, 8, 9, 10]
+
+
+def test_a_rate_limit_may_name_a_date(service):
+    service.failures = [(429, {"Retry-After": "Thu, 24 Dec 2026 00:00:00 GMT"}, b"")]
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+
+
+def test_a_rate_limit_does_not_hold_up_another_service(service, monkeypatch):
+    waiting, release = threading.Event(), threading.Event()
+    send = lookup._send
+
+    def held(body, url, timeout):
+        if url == "http://busy":
+            if not waiting.is_set():
+                waiting.set()
+                raise HTTPError(url, 429, "", {"Retry-After": "0"}, None)
+            release.wait(5)
+        return send(body, service.url, timeout)
+
+    monkeypatch.setattr(lookup, "_send", held)
+    busy = threading.Thread(target=look_up, args=(["FIXME"], "http://busy", 5))
+    busy.start()
+    waiting.wait(5)
+    service.failures = [(429, {"Retry-After": "0"}, b"")]
+    start = time.monotonic()
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+    assert time.monotonic() - start < 2
+    release.set()
+    busy.join(5)
 
 
 @pytest.mark.parametrize(
@@ -111,6 +161,9 @@ def test_a_long_rate_limit_is_reported(service, headers, message):
         b'{"data": [1]}',
         b'{"data": null}',
         b'{"data": [{"matched": true, "string": "FIXME", "families": [1]}]}',
+        b'{"data": [{"matched": true, "string": "FIXME", "families": "alpha"}]}',
+        b'{"data": [{"matched": true, "string": "FIXME", "tags": {"tag": 1}}]}',
+        b'{"data": [{"matched": "false", "string": "FIXME"}]}',
         b"\xff",
         b"[" * 100_000,
     ],
@@ -141,10 +194,11 @@ def test_only_web_addresses_are_opened(url):
         look_up(["FIXME"], url, 5)
 
 
-def test_a_match_for_another_string_is_ignored(service):
-    body = b'{"data": [{"matched": true, "string": "other", "families": ["win.zeus"]}]}'
-    service.failures = [(200, {}, body)]
-    assert look_up(["FIXME"], service.url, 5) == {}
+def test_answers_out_of_order_are_refused(service):
+    hits = [f'{{"matched": true, "string": "{text}", "families": []}}' for text in ("b", "a")]
+    service.failures = [(200, {}, f'{{"data": [{",".join(hits)}]}}'.encode())]
+    with pytest.raises(LookupFailed, match="did not answer like"):
+        look_up(["a", "b"], service.url, 5)
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
@@ -169,17 +223,18 @@ def held(monkeypatch):
     held = SimpleNamespace(sent=[], release=release, on_send=lambda body: None, answer=None)
 
     def send(body, *arguments):
+        body = body.content
         held.sent.append(body)
         held.on_send(body)
         release.wait(5)
-        return held.answer()
+        return held.answer(body)
 
     def finish():
         release.set()
         for thread in set(threading.enumerate()) - before:
             thread.join(5)
 
-    held.answer = lambda: b'{"data": [{"matched": false}]}'
+    held.answer = lambda body: b'{"data": [{"matched": false, "string": %s}]}' % body
     held.finish = finish
     monkeypatch.setattr(lookup, "_send", send)
     return held
@@ -199,6 +254,19 @@ def test_the_first_error_ends_the_lookup(held):
     assert len(held.sent) <= lookup.CONNECTIONS
 
 
+def test_no_batch_follows_an_error(held):
+    def refuse(body):
+        if body == b'"20"':
+            raise OSError("refused")
+
+    held.release.set()
+    held.on_send = refuse
+    with pytest.raises(LookupFailed, match="refused"):
+        look_up([str(number) for number in range(400)], "http://service", 5)
+    held.finish()
+    assert len(held.sent) < 100
+
+
 def test_a_cancelled_lookup_ends_and_sends_no_more(held):
     start = time.monotonic()
     with pytest.raises(LookupFailed, match="Cancelled"):
@@ -209,7 +277,7 @@ def test_a_cancelled_lookup_ends_and_sends_no_more(held):
 
 
 def test_a_cancelled_lookup_does_not_halve_a_refused_batch(held, monkeypatch):
-    def refuse():
+    def refuse(body):
         raise HTTPError("http://service", 413, "", {}, None)
 
     monkeypatch.setattr(lookup, "MAX_BATCH", 5000)
@@ -246,6 +314,85 @@ def test_no_batch_follows_a_cancel(held):
     assert len(held.sent) < 2 * lookup.CONNECTIONS
 
 
+@pytest.mark.parametrize("status", [200, 413, 429])
+def test_a_cancel_during_the_last_request_counts(monkeypatch, status):
+    cancelled, waiting, sent = threading.Event(), threading.Event(), []
+    join = threading.Thread.join
+
+    def joining(*arguments):
+        waiting.set()
+        join(*arguments)
+
+    def send(body, url, *arguments):
+        sent.append(body)
+        waiting.wait(5)
+        cancelled.set()
+        if status != 200:
+            raise HTTPError(url, status, "", {"Retry-After": "0"}, None)
+        return b'{"data": [{"matched": false, "string": "a"}, {"matched": false, "string": "b"}]}'
+
+    monkeypatch.setattr(threading.Thread, "join", joining)
+    monkeypatch.setattr(lookup, "_send", send)
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up(["a", "b"], "http://service", 5, cancelled.is_set)
+    assert len(sent) == 1
+
+
+def test_a_cancel_while_connecting_keeps_the_strings_back(service, monkeypatch):
+    cancelled, connect = threading.Event(), HTTPConnection.connect
+
+    def slow(connection):
+        cancelled.set()
+        time.sleep(0.2)
+        connect(connection)
+
+    monkeypatch.setattr(HTTPConnection, "connect", slow)
+    before = set(threading.enumerate())
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        look_up(["FIXME"], service.url, 5, cancelled.is_set)
+    for thread in set(threading.enumerate()) - before:
+        thread.join(1)
+    assert not any(service.requests)
+
+
+def test_a_stuck_request_does_not_hold_up_the_next_lookup(service, monkeypatch):
+    stuck, release, send = threading.Event(), threading.Event(), lookup._send
+
+    def held(body, url, timeout):
+        if body.content == b'"stuck"' and not service.failures:
+            stuck.set()
+            release.wait(5)
+        return send(body, url, timeout)
+
+    monkeypatch.setattr(lookup, "_send", held)
+    service.failures = [(429, {"Retry-After": "0"}, b"")]
+    first = threading.Thread(target=look_up, args=(["stuck"], service.url, 5))
+    first.start()
+    assert stuck.wait(5)
+    service.failures = [(429, {"Retry-After": "0"}, b"")]
+    start = time.monotonic()
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+    assert time.monotonic() - start < 3
+    release.set()
+    first.join(5)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_a_service_on_this_machine_needs_no_proxy(service, monkeypatch, host):
+    monkeypatch.setenv("http_proxy", service.url)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with pytest.raises(LookupFailed, match="Cannot reach"):
+        look_up(["FIXME"], f"http://{host}:9/", 5)
+    assert not service.requests
+
+
+def test_a_proxy_set_later_is_used(service, monkeypatch):
+    look_up(["FIXME"], service.url, 5)
+    monkeypatch.setenv("http_proxy", service.url)
+    assert set(look_up(["FIXME"], "http://flossed.invalid/", 5)) == {"FIXME"}
+
+
 def test_nothing_is_sent_after_cancelling(held):
     with pytest.raises(LookupFailed, match="Cancelled"):
         look_up(["FIXME"], "http://service", 5, lambda: True)
@@ -256,11 +403,18 @@ def test_nothing_is_sent_after_cancelling(held):
         look_up([], "http://service", 5, lambda: True)
 
 
-def test_macos_gets_certificates(monkeypatch, tmp_path):
-    loaded = []
+@pytest.mark.parametrize(
+    ("platform", "folder", "loads"),
+    [("darwin", "/certs", True), ("linux", None, True), ("linux", "/certs", False)],
+)
+def test_a_python_without_certificates_gets_them(monkeypatch, tmp_path, platform, folder, loads):
+    loaded, bundle = [], tmp_path / "bundle.pem"
+    bundle.touch()
     context = SimpleNamespace(get_ca_certs=lambda: [], load_verify_locations=loaded.append)
     monkeypatch.setattr(lookup.ssl, "create_default_context", lambda: context)
-    monkeypatch.setattr(lookup, "HTTPSHandler", lambda context: HTTPSHandler())
-    monkeypatch.setattr(lookup.sys, "platform", "darwin")
-    lookup._opener.__wrapped__()
-    assert loaded == ["/etc/ssl/cert.pem"]
+    paths = SimpleNamespace(capath=folder)
+    monkeypatch.setattr(lookup.ssl, "get_default_verify_paths", lambda: paths)
+    monkeypatch.setattr(lookup.sys, "platform", platform)
+    monkeypatch.setattr(lookup, "BUNDLES", (str(tmp_path / "none"), str(bundle), str(bundle)))
+    lookup._context.__wrapped__()
+    assert loaded == [str(bundle)] * loads

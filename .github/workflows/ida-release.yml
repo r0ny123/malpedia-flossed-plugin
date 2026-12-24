@@ -78,5 +78,5 @@ jobs:
           archive="malpedia-flossed-ida-${VERSION}.zip"
           mv malpedia-flossed-ida.zip "${archive}"
           gh release create "${TAG}" "${archive}" --draft --verify-tag --title "${TAG}" \
-            --notes-file notes.md --generate-notes "--prerelease=${PRERELEASE}"
+            --notes-file notes.md "--prerelease=${PRERELEASE}"
           gh release edit "${TAG}" --draft=false --latest=false

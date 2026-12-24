@@ -26,7 +26,8 @@ def load(tool) -> tuple[FlossedConfig, Filter]:
             kind, default = OptionType.BOOLEAN_TYPE, Boolean(setting.default)
         else:
             kind, default = OptionType.STRING_TYPE, setting.default
-        options.registerOption(setting.name, kind, default, None, setting.documentation)
+        text = setting.documentation.replace("as soon as the panel opens", "when the script runs")
+        options.registerOption(setting.name, kind, default, None, text)
     defaults = Filter()
     shown = {}
     for name, field in FILTERS.items():
@@ -43,4 +44,4 @@ def load(tool) -> tuple[FlossedConfig, Filter]:
             return bool(options.getBoolean(names[key], False))
         return str(options.getString(names[key], ""))
 
-    return FlossedConfig(get_setting), Filter(**shown)
+    return FlossedConfig(get_setting).snapshot(), Filter(**shown)

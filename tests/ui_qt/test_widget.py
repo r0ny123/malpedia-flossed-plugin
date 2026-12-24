@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 import time
 
@@ -14,6 +15,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from malpedia_flossed_plugin.core import lookup  # noqa: E402
 from malpedia_flossed_plugin.core.config import FlossedConfig  # noqa: E402
+from malpedia_flossed_plugin.ui_qt import widget as panel  # noqa: E402
 from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget  # noqa: E402
 
 
@@ -98,7 +100,7 @@ def test_cancel(widget, monkeypatch):
     wait_until(widget._analyze.isEnabled)
     release.set()
     assert not widget._cancel.isEnabled()
-    assert widget._status.text() == "Cancelled"
+    assert widget._status.text().startswith("Cancelled\nPrevious result: 2 shown")
     assert widget._model.rowCount() == 2
 
 
@@ -150,13 +152,36 @@ def test_the_status_is_plain_text(widget):
 def test_the_public_service_is_only_used_after_the_notice(application, monkeypatch):
     buttons = QtWidgets.QMessageBox.StandardButton
     answers = [buttons.Cancel, buttons.Ok]
-    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *arguments: answers.pop(0))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda box: answers.pop(0))
     widget = FlossedWidget(Backend(), FlossedConfig(), lambda: None)
     widget.analyze()
     assert widget._analyze.isEnabled()
     assert widget._task is None
-    assert widget._may_send()
-    assert widget._may_send()
+    assert widget._may_send(FlossedConfig())
+    assert widget._may_send(FlossedConfig())
+
+
+def test_the_notice_appears_when_the_public_service_replaces_a_private_one(
+    application, service, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda box: asked.append(box.text()) or 0)
+    settings = {"service_url": service.url, "request_timeout": "5", "auto_analyze": True}
+    widget = FlossedWidget(Backend(), FlossedConfig(settings.__getitem__), lambda: None)
+    wait_until(lambda: widget._model.rowCount() == 2)
+    assert not asked
+    settings.update(service_url="", auto_analyze=False)
+    widget.analyze()
+    assert len(asked) == 1 and widget._analyze.isEnabled()
+
+
+def test_the_panel_may_be_deleted_while_the_notice_is_open(application, monkeypatch):
+    unhandled = []
+    monkeypatch.setattr(sys, "excepthook", lambda *error: unhandled.append(error))
+    widget = FlossedWidget(Backend(), FlossedConfig(), lambda: None)
+    QTimer.singleShot(50, lambda: shiboken6.delete(widget))
+    widget.analyze()
+    assert not shiboken6.isValid(widget) and not unhandled
 
 
 def test_analyze_on_open_needs_no_click(application, service):
@@ -188,7 +213,10 @@ def test_minimum_score(widget):
 def test_a_family_filters_the_strings(widget):
     item = widget._families.topLevelItem(0)
     widget._families.itemClicked.emit(item, 0)
-    assert widget._search.text() == item.text(0)
+    assert widget._search.text() == f"family:{item.text(0)}"
+    wait_until(lambda: not widget._refresh_timer.isActive())
+    assert widget._model.rows
+    assert all(item.text(0) in row.match.families for row in widget._model.rows)
 
 
 def test_details_follow_the_table(widget):
@@ -199,7 +227,21 @@ def test_details_follow_the_table(widget):
     assert details.startswith("ünïcode\\n\n")
     assert details.endswith("Too long or not plain ASCII")
     widget._table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-    assert not widget._details.toPlainText()
+    assert widget._selected().address == 0x3000
+    assert widget._details.toPlainText() == details
+    widget._invalid.trigger()
+    assert not widget._selected() and not widget._details.toPlainText()
+
+
+def test_the_selected_one_of_two_equal_strings_stays_selected(widget):
+    row = widget._model.rows[0]
+    copies = [row._replace(address=address) for address in (1, 2, 3)]
+    widget._model.set_rows(copies)
+    widget._table.selectRow(1)
+    selected = widget._selected()
+    widget._table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    widget._table.sortByColumn(1, Qt.SortOrder.AscendingOrder)
+    assert widget._selected() is selected
 
 
 def test_a_long_string_does_not_block(widget):
@@ -222,14 +264,121 @@ def test_the_details_show_the_start_of_a_long_string(widget):
     assert shown == text[:20_000] + " …"
 
 
-def test_a_failure_to_read_the_strings_leaves_the_panel_usable(widget):
-    def fail(is_cancelled):
-        raise RuntimeError("no strings")
+@pytest.mark.parametrize("stage", ["strings", "thread"])
+def test_a_failure_to_start_leaves_the_panel_usable(widget, monkeypatch, stage):
+    def fail(*arguments):
+        raise RuntimeError("cannot start")
 
-    widget._backend.Strings = fail
-    with pytest.raises(RuntimeError):
+    with monkeypatch.context() as patch:
+        if stage == "strings":
+            patch.setattr(widget._backend, "Strings", fail)
+        else:
+            patch.setattr(threading.Thread, "start", fail)
         widget.analyze()
-    assert widget._analyze.isEnabled() and not widget._cancel.isEnabled()
+    assert "cannot start" in widget._status.text()
+    assert not widget._cancel.isEnabled()
+    widget._analyze.trigger()
+    wait_until(widget._analyze.isEnabled)
+    assert widget._status.text().startswith("2 shown")
+
+
+def test_a_lookup_keeps_its_settings(application, service, monkeypatch):
+    settings = {"service_url": service.url, "request_timeout": "5"}
+    started, resume, sent = threading.Event(), threading.Event(), []
+    send = lookup._send
+
+    def strings(is_cancelled):
+        started.set()
+        resume.wait(5)
+        yield 0x1000, "ASCII", "FIXME"
+
+    def record(body, url, timeout):
+        sent.append((url, timeout))
+        return send(body, service.url, 5)
+
+    monkeypatch.setattr(lookup, "_send", record)
+    backend = Backend()
+    backend.Strings = strings
+    widget = FlossedWidget(backend, FlossedConfig(settings.__getitem__), lambda: None)
+    widget.analyze()
+    started.wait(5)
+    settings.update(service_url="http://other", request_timeout="7")
+    resume.set()
+    wait_until(widget._analyze.isEnabled)
+    widget.analyze()
+    wait_until(widget._analyze.isEnabled)
+    assert sent == [(service.url, 5), ("http://other", 7)]
+
+
+def test_a_cancel_while_ranking_keeps_the_previous_result(widget, monkeypatch):
+    ranking, resume = threading.Event(), threading.Event()
+
+    def rank(rows):
+        ranking.set()
+        resume.wait(5)
+        return []
+
+    monkeypatch.setattr(panel, "rank_families", rank)
+    widget._backend.Strings = lambda is_cancelled: []
+    widget.analyze()
+    ranking.wait(5)
+    widget._cancel.trigger()
+    resume.set()
+    wait_until(widget._analyze.isEnabled)
+    assert widget._status.text().startswith("Cancelled")
+    assert widget._model.rowCount() == 2
+
+
+def test_an_error_after_a_cancel_is_no_failure(widget):
+    def strings(is_cancelled):
+        while not is_cancelled():
+            time.sleep(0.01)
+        raise RuntimeError("the binary was closed")
+        yield
+
+    widget._backend.Strings = strings
+    widget.analyze()
+    widget._cancel.trigger()
+    wait_until(widget._analyze.isEnabled)
+    assert widget._status.text().startswith("Cancelled")
+
+
+def test_a_filter_does_not_hide_a_failure(widget, service):
+    service.failures = [(500, {}, b"")]
+    widget.analyze()
+    wait_until(widget._analyze.isEnabled)
+    widget._trash.trigger()
+    assert "HTTP 500" in widget._status.text()
+    assert "Previous result: 2 shown" in widget._status.text()
+
+
+def test_a_closed_panel_does_not_analyze_on_open(application, service, monkeypatch):
+    unhandled = []
+    monkeypatch.setattr(sys, "excepthook", lambda *error: unhandled.append(error))
+    settings = {"service_url": service.url, "auto_analyze": True}
+    backend, read = Backend(), []
+    backend.Strings = lambda is_cancelled: read.append(True) or []
+    widget = FlossedWidget(backend, FlossedConfig(settings.__getitem__), lambda: None)
+    shiboken6.delete(widget)
+    application.processEvents()
+    assert not read and not unhandled
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter])
+def test_enter_jumps_even_if_the_host_uses_the_key(application, widget, key):
+    window = QtWidgets.QMainWindow()
+    window.setCentralWidget(widget)
+    action = QAction("Other", window)
+    action.setShortcut(QKeySequence(key))
+    window.menuBar().addMenu("Edit").addAction(action)
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    widget._table.selectRow(1)
+    widget._table.setFocus()
+    QTest.keyClick(widget._table, key)
+    assert widget._backend.jumps == [0x1000]
+    widget.setParent(None)
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_A, Qt.Key.Key_C])

@@ -21,7 +21,8 @@ The two plugins are versioned on their own and start at 1.0.0.
 - A maintainer (see [CODEOWNERS](.github/CODEOWNERS)) approves the pull request that raises a
   version. That approval is the approval of the release. There are two code owners, so that each can
   approve the pull requests of the other.
-- Only maintainers can push `ida-v*` tags and run the Binary Ninja release.
+- Only maintainers can push `ida-v*` tags. The Binary Ninja release can be run by everyone with
+  write access.
 
 ## Versioning
 
@@ -89,7 +90,9 @@ The first release also needs a request to add the plugin, in
 - Labels `no-changelog` and `dependencies`.
 - A ruleset for `main`: pull requests with an approval of a code owner, and the CI, title and
   changelog checks.
-- A tag ruleset for `ida-v*` and `[0-9]*.[0-9]*.[0-9]*`: only maintainers create them, and nobody
-  moves or deletes them. A failed tag then needs a maintainer's bypass to be deleted.
+- A tag ruleset for `ida-v*` and `[0-9]*.[0-9]*.[0-9]*`: nobody moves or deletes them. A failed tag
+  then needs a maintainer's bypass to be deleted.
+- A tag ruleset for `ida-v*` alone: only maintainers create them. The Binary Ninja workflow creates
+  its own tags and must not be restricted.
 - Immutable releases, under Settings > General > Releases.
 - Private vulnerability reporting, under Settings > Security.

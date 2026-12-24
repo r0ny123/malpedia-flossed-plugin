@@ -53,11 +53,13 @@ from PySide6.QtWidgets import (
 from ..core.config import ICONS, PRIVACY_NOTICE, FlossedConfig
 from ..core.lookup import LookupFailed
 from ..core.strings import (
+    FAMILY,
     FamilyScore,
     Filter,
     Row,
     analyze,
     color,
+    preview,
     printable,
     rank_families,
     select,
@@ -66,8 +68,8 @@ from ..core.strings import (
 TITLE = "Malpedia FLOSSed"
 ICON_SIZE = QSize(20, 20)
 MAX_RANKED = 100
-MAX_SHOWN = 20_000
 TINT_OPACITY = 90
+ENTER = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
 
 
 class Backend(Protocol):
@@ -89,12 +91,14 @@ class Task(QObject):
         def run():
             try:
                 self.done.emit(function(*arguments))
-            except LookupFailed as error:
-                self.failed.emit(str(error))
             except Exception as error:
-                self.failed.emit(f"{type(error).__name__}: {error}")
+                self.failed.emit(_explain(error))
 
         threading.Thread(target=run, daemon=True).start()
+
+
+def _explain(error: Exception) -> str:
+    return str(error) if isinstance(error, LookupFailed) else f"{type(error).__name__}: {error}"
 
 
 def _analyze_and_rank(
@@ -175,6 +179,7 @@ class FlossedWidget(QWidget):
         self._config = config
         self._rows: list[Row] = []
         self._known = 0
+        self._kept: Row | None = None
         self._task: Task | None = None
         self._informed = False
 
@@ -248,13 +253,14 @@ class FlossedWidget(QWidget):
         self._details = QPlainTextEdit(
             readOnly=True, placeholderText="Select a string to see its families"
         )
-        self._model.modelReset.connect(self._show_details)
+        self._model.modelAboutToBeReset.connect(self._keep_selection)
+        self._model.modelReset.connect(self._restore_selection)
         self._families = QTreeWidget(rootIsDecorated=False, uniformRowHeights=True)
         self._families.setHeaderLabels(["Family", "Score", "Strings"])
         self._families.setToolTip("Added up scores of all strings. Click a family to filter by it.")
         self._families.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._families.header().setStretchLastSection(False)
-        self._families.itemClicked.connect(lambda item: self._search.setText(item.text(0)))
+        self._families.itemClicked.connect(lambda item: self._search.setText(FAMILY + item.text(0)))
 
         for view in (self._table, self._families, self._details):
             view.installEventFilter(self)
@@ -268,7 +274,8 @@ class FlossedWidget(QWidget):
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
 
-        self._status = QLabel("Not analyzed yet", wordWrap=True)
+        self._message = "Not analyzed yet"
+        self._status = QLabel(self._message, wordWrap=True)
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         layout = QVBoxLayout(self)
         layout.addWidget(toolbar)
@@ -277,8 +284,11 @@ class FlossedWidget(QWidget):
         layout.addWidget(self._status)
 
         if config.auto_analyze:
-            self._informed = True
-            QTimer.singleShot(0, self.analyze)
+            self._informed = config.uses_public_service
+            # a child, so that it does not outlive the panel
+            start = QTimer(self, singleShot=True)
+            start.timeout.connect(self.analyze)
+            start.start()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -299,12 +309,16 @@ class FlossedWidget(QWidget):
         keys = QKeySequence.StandardKey
         if event.type() == QEvent.Type.ShortcutOverride:
             # Binary Ninja's own action for the shortcut would run instead, or neither
-            if event.matches(keys.Copy) or event.matches(keys.SelectAll):
+            enter = watched is self._table and event.key() in ENTER
+            if enter or event.matches(keys.Copy) or event.matches(keys.SelectAll):
                 event.accept()
                 return True
         elif event.type() == QEvent.Type.KeyPress:
             if watched is self._table and event.matches(keys.Copy):
                 self._copy()
+                return True
+            if watched is self._table and event.key() in ENTER:
+                self._jump()
                 return True
         return super().eventFilter(watched, event)
 
@@ -316,16 +330,21 @@ class FlossedWidget(QWidget):
         self._table.addAction(action)
 
     def analyze(self) -> None:
-        if not self._may_send():
+        config = self._config.snapshot()
+        if not self._may_send(config):
             return
         task = self._task = Task()
-        strings = self._backend.Strings(task.cancelled.is_set)
-        self._set_running(True)
-        self._status.setText(f"Looking up strings at {self._config.service_url}")
         self.destroyed.connect(task.cancelled.set)
         task.done.connect(self._show_results)
         task.failed.connect(self._show_error)
-        task.start(_analyze_and_rank, strings, self._config, task.cancelled.is_set)
+        try:
+            strings = self._backend.Strings(task.cancelled.is_set)
+            self._set_running(True)
+            step = getattr(self._backend, "STEP", "Looking up strings")
+            self._show_message(f"{step} at {config.service_url}")
+            task.start(_analyze_and_rank, strings, config, task.cancelled.is_set)
+        except Exception as error:
+            self._show_error(_explain(error))
 
     def _cancel_lookup(self) -> None:
         self._cancel.setEnabled(False)
@@ -335,20 +354,25 @@ class FlossedWidget(QWidget):
         self._analyze.setEnabled(not running)
         self._cancel.setEnabled(running)
 
-    def _may_send(self) -> bool:
-        if not self._informed and self._config.uses_public_service:
+    def _may_send(self, config: FlossedConfig) -> bool:
+        if not self._informed and config.uses_public_service:
             buttons = QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
-            answer = QMessageBox.information(self, TITLE, PRIVACY_NOTICE, buttons)
-            self._informed = answer == QMessageBox.StandardButton.Ok
+            # the static function crashes if the panel is deleted meanwhile
+            box = QMessageBox(QMessageBox.Icon.Information, TITLE, PRIVACY_NOTICE, buttons, self)
+            self._informed = box.exec() == QMessageBox.StandardButton.Ok
             return self._informed
         return True
 
     def _show_error(self, message: str) -> None:
         self._set_running(False)
-        self._status.setText(message)
+        self._show_message("Cancelled" if self._task.cancelled.is_set() else message)
 
     def _show_results(self, results: tuple[list[Row], list[FamilyScore]]) -> None:
+        if self._task and self._task.cancelled.is_set():
+            self._show_error("Cancelled")
+            return
         self._set_running(False)
+        self._message = ""
         self._rows, ranking = results
         self._known = sum(row.match is not None for row in self._rows)
         self._families.clear()
@@ -370,13 +394,30 @@ class FlossedWidget(QWidget):
             duplicates=self._duplicates.isChecked(),
         )
         self._model.set_rows(select(self._rows, options))
-        self._status.setText(
-            f"{len(self._model.rows)} shown, {self._known} known, {len(self._rows)} strings in total"
-        )
+        self._show_message(self._message)
+
+    def _show_message(self, message: str) -> None:
+        """Shows the counts of the last result, after the message if there is one."""
+        self._message = message
+        shown, total = len(self._model.rows), len(self._rows)
+        counts = f"{shown} shown, {self._known} known, {total} strings in total"
+        if message and self._rows:
+            counts = f"{message}\nPrevious result: {counts}"
+        self._status.setText(counts if self._rows or not message else message)
 
     def _selected(self) -> Row | None:
         indexes = self._table.selectionModel().selectedRows()
         return self._model.rows[indexes[0].row()] if indexes else None
+
+    def _keep_selection(self) -> None:
+        self._kept = self._selected()
+
+    def _restore_selection(self) -> None:
+        for index, row in enumerate(self._model.rows if self._kept else ()):
+            if row is self._kept:
+                self._table.selectRow(index)
+                return
+        self._show_details()
 
     def _jump(self) -> None:
         if row := self._selected():
@@ -391,11 +432,7 @@ class FlossedWidget(QWidget):
         if row is None:
             self._details.clear()
             return
-        text = printable(row.text[: MAX_SHOWN + 1])
-        if len(text) > MAX_SHOWN:
-            # finding the line breaks of a longer text takes Qt many seconds
-            text = text[:MAX_SHOWN] + " …"
-        lines = [text, ""]
+        lines = [preview(row.text), ""]
         if row.match:
             lines += [
                 f"Tags: {', '.join(sorted(row.match.tags)) or 'none'}",

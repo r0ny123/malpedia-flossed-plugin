@@ -16,7 +16,8 @@ The plugin moves here from
   tool. They replace `config.py`.
 - A notice before the first lookup that the strings are sent to strings.malpedia.io. It does not
   appear for your own service, or if "Analyze on open" is on.
-- A text filter for strings, families and tags.
+- A text filter for strings, families and tags. `family:win.zeus`, which a click on a family sets,
+  shows the strings of exactly that family.
 - Rate limits, timeouts, refused requests and unexpected answers of the service are shown instead of
   raising an exception. Rate limits of up to 10 seconds are waited out.
 - A toolbar, icons, and menu entries for the panel and its settings in every tool. Ctrl-Shift-Y opens

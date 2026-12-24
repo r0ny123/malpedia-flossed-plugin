@@ -58,6 +58,16 @@ def test_strings(backend):
     ]
 
 
+def test_a_short_read_is_repeated_or_left_out(backend):
+    view = View()
+    view.read = lambda address, size: DATA[address - BASE :][: size if size < 9 else 3]
+    texts = [text for _, _, text in backend(view).Strings(lambda: False)]
+    assert texts == ["first", "wide", "ünï", "stacked"]
+    view.read = lambda address, size: DATA[address - BASE :][:5]
+    texts = [text for _, _, text in backend(view).Strings(lambda: False)]
+    assert texts == ["first", "ünï", "stacked"]
+
+
 def test_the_wait_for_the_analysis_can_be_cancelled(backend, monkeypatch):
     monkeypatch.setattr(View, "analysis_info", SimpleNamespace(state="analyzing"))
     answers = iter([False, True])

@@ -3,20 +3,23 @@ import time
 from docking.widgets.table import TableSortState
 from ghidra.app.tablechooser import AddressableRowObject, ColumnDisplay, TableChooserDialog
 from ghidra.program.model.address import Address
-from java.lang import Boolean, Class, Double, Integer, Object, String, Void
+from java.lang import Boolean, Class, Comparable, Double, Integer, Object, String, Void
 from java.lang.invoke import MethodHandleProxies, MethodHandles, MethodType
 from java.lang.reflect import InvocationHandler, Method, Proxy
-from java.util import Arrays, Comparator, IdentityHashMap
+from java.util import Arrays, Comparator, IdentityHashMap, Objects
 from java.util.function import Consumer
-from javax.swing import SwingUtilities
+from javax.swing import SwingUtilities, ToolTipManager
 from jpype import JArray, JDouble, JImplements, JInt, JOverride
 
-from ..core.strings import Row, printable
+from ..core.strings import Row, preview
 
 signature = MethodType.methodType
 LOOKUP = MethodHandles.publicLookup()
 OBJECT, OBJECTS, METHOD = Object.class_, JArray(Object).class_, Method.class_
 INVOKE = signature(OBJECT, OBJECT, METHOD, OBJECTS)
+COMPARE = LOOKUP.findStatic(
+    Integer.class_, "compare", signature(Integer.TYPE, Integer.TYPE, Integer.TYPE)
+)
 
 
 @JImplements(InvocationHandler)
@@ -35,55 +38,96 @@ def _column(name: str, kind, value, rows: list[Row], positions):
     That would take 100 times longer, and a class for it would have to be written in Java.
     """
     values = [value(row) for row in rows]
-    # equal values keep the order of the rows if the highest comes first
-    order = sorted(range(len(rows) - 1, -1, -1), key=values.__getitem__)
-    ranks = [0] * len(rows)
-    for rank, position in enumerate(order):
-        ranks[position] = rank
+    order = {value: rank for rank, value in enumerate(sorted(set(values)))}
+    ranks = [order[value] for value in values]
     if kind is String:
         texts = {text: String(text) for text in set(values)}
         cells = JArray(String)([texts[text] for text in values])
     else:
         cells = JArray(JDouble if kind is Double else JInt)(values)
 
-    get = LOOKUP.findVirtual(IdentityHashMap.class_, "get", signature(OBJECT, OBJECT))
-    position = get.bindTo(positions).asType(signature(Integer.TYPE, OBJECT))
-
-    def element_of(array):
-        getter = MethodHandles.arrayElementGetter(array.getClass()).bindTo(array)
-        return MethodHandles.filterReturnValue(position, getter)
-
-    integers = signature(Integer.TYPE, Integer.TYPE, Integer.TYPE)
-    rank = element_of(JArray(JInt)(ranks))
-    compare = LOOKUP.findStatic(Integer.class_, "compare", integers)
-    compare = MethodHandles.filterArguments(compare, 0, rank, rank)
     header = LOOKUP.findVirtual(InvocationHandler.class_, "invoke", INVOKE)
     handler = header.bindTo(InvocationHandler @ Header(name, kind))
     get_value = ColumnDisplay.class_.getMethod("getColumnValue", AddressableRowObject.class_)
-    handler = _answer(get_value, element_of(cells), handler)
+    cell = _without_self(_element(cells, positions))
+    handler = _answer(get_value, cell, handler)
+    rank = _element(JArray(JInt)(ranks), positions)
+    compare = _without_self(MethodHandles.filterArguments(COMPARE, 0, rank, rank))
     handler = _answer(Comparator.class_.getMethod("compare", OBJECT, OBJECT), compare, handler)
-    return Proxy.newProxyInstance(
-        ColumnDisplay.class_.getClassLoader(),
-        JArray(Class)([ColumnDisplay.class_]),
-        MethodHandleProxies.asInterfaceInstance(InvocationHandler.class_, handler),
-    )
+    return _proxies(handler, ColumnDisplay)()
+
+
+def _position(positions):
+    get = LOOKUP.findVirtual(IdentityHashMap.class_, "get", signature(OBJECT, OBJECT))
+    return get.bindTo(positions)
+
+
+def _element(array, positions):
+    """Return a handle that finds the element of the array for a row."""
+    getter = MethodHandles.arrayElementGetter(array.getClass()).bindTo(array)
+    position = _position(positions).asType(signature(Integer.TYPE, OBJECT))
+    return MethodHandles.filterReturnValue(position, getter)
+
+
+def _without_self(answer):
+    return MethodHandles.dropArguments(answer, 0, OBJECT)
 
 
 def _answer(method, answer, otherwise):
-    """Return a handler that lets answer reply to calls of the method."""
-    answer = answer.asSpreader(OBJECTS, answer.type().parameterCount())
-    answer = answer.asType(signature(OBJECT, OBJECTS))
+    """Return a handler that lets answer, given the proxy as well, reply to the method."""
+    answer = answer.asSpreader(OBJECTS, answer.type().parameterCount() - 1)
+    answer = answer.asType(signature(OBJECT, OBJECT, OBJECTS))
     equals = LOOKUP.findVirtual(METHOD, "equals", signature(Boolean.TYPE, OBJECT))
     is_method = equals.bindTo(method).asType(signature(Boolean.TYPE, METHOD))
     return MethodHandles.guardWithTest(
         MethodHandles.dropArguments(is_method, 0, OBJECT),
-        MethodHandles.dropArguments(answer, 0, OBJECT, METHOD),
+        MethodHandles.dropArguments(answer, 1, METHOD),
         otherwise,
     )
 
 
+def _proxies(handler, *interfaces):
+    """Return a function that makes objects whose calls the handler answers."""
+    handler = MethodHandleProxies.asInterfaceInstance(InvocationHandler.class_, handler)
+    kinds = JArray(Class)([interface.class_ for interface in interfaces])
+    loader = interfaces[0].class_.getClassLoader()
+    return lambda: Proxy.newProxyInstance(loader, kinds, handler)
+
+
+def _items(addresses: list) -> tuple[list, IdentityHashMap]:
+    """Return the rows for Ghidra, all Java, and the position of each.
+
+    Ghidra compares the rows themselves where the sorted columns are equal. They keep the order
+    of the addresses if the highest comes first.
+    """
+    positions = IdentityHashMap(2 * len(addresses))
+    position = _position(positions)
+    number = position.asType(signature(Integer.TYPE, OBJECT))
+    same = LOOKUP.findStatic(Objects.class_, "equals", signature(Boolean.TYPE, OBJECT, OBJECT))
+    compare = MethodHandles.filterArguments(COMPARE, 0, number, number)
+    swapped = JArray(JInt)([1, 0])
+    handler = MethodHandles.empty(INVOKE)
+    for owner, name, answer in (
+        (Object, "hashCode", number),
+        (Object, "equals", MethodHandles.filterArguments(same, 0, position, position)),
+        (AddressableRowObject, "getAddress", _element(JArray(Address)(addresses), positions)),
+        (
+            Comparable,
+            "compareTo",
+            MethodHandles.permuteArguments(compare, compare.type(), swapped),
+        ),
+    ):
+        parameters = [OBJECT] * (answer.type().parameterCount() - 1)
+        handler = _answer(owner.class_.getMethod(name, *parameters), answer, handler)
+    make = _proxies(handler, AddressableRowObject, Comparable)
+    items = [make() for _ in addresses]
+    for at, item in enumerate(items):
+        positions.put(item, Integer(at))
+    return items, positions
+
+
 COLUMNS = (
-    ("String", String, lambda row: printable(row.text[:1000])),
+    ("String", String, lambda row: preview(row.text)),
     ("Families", Integer, lambda row: row.family_count),
     ("Score", Double, lambda row: row.score),
     ("Tags", String, lambda row: ", ".join(sorted(row.match.tags)) if row.match else ""),
@@ -97,31 +141,27 @@ COLUMNS = (
 WIDTHS = (100, 335, 80, 85, 90, 220, 85)
 
 
-def show(dialog, rows: list[Row], addresses: dict) -> None:
+def show(dialog, rows: list[Row], addresses: dict, is_cancelled) -> None:
     rows = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
-    items = [_item(addresses[row.address]) for row in rows]
-    positions = IdentityHashMap(2 * len(rows))
-    for position, item in enumerate(items):
-        positions.put(item, Integer(position))
+    items, positions = _items([addresses[row.address] for row in rows])
     for column in COLUMNS:
         dialog.addCustomColumn(_column(*column, rows, positions))
     table = dialog.getTable()
+    # Ghidra's own text for the whole table hides the full text of a cell
+    table.setToolTipText(None)
+    ToolTipManager.sharedInstance().registerComponent(table)
     # Ghidra's hidden columns come before these or after, depending on its version
     score = table.getColumn("Score").getModelIndex()
     dialog.setPreferredSize(sum(WIDTHS), 500)
     dialog.setSortState(TableSortState.createDefaultSortState(score, False))
     _add_all(dialog, items)
+    if is_cancelled():  # also if the program was closed
+        dialog.close()
+        return
     dialog.show()
     # Ghidra restores the columns 250 ms after opening: evenly, until the user has resized one
     time.sleep(0.5)
     SwingUtilities.invokeLater(lambda: _set_widths(table.getColumnModel()))
-
-
-def _item(address):
-    """Return a row for Ghidra: an AddressableRowObject that is all Java."""
-    return MethodHandleProxies.asInterfaceInstance(
-        AddressableRowObject.class_, MethodHandles.constant(Address.class_, address)
-    )
 
 
 def _add_all(dialog, items: list) -> None:

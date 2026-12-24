@@ -15,6 +15,9 @@ is_synthetic = getattr(
 
 
 class IdaBackend:
+    def __init__(self):
+        self._bases = {}
+
     def Strings(self, is_cancelled=None) -> list[tuple[int, str, str]]:
         """Collect C and UTF-16 strings; IDA's own defaults leave UTF-16 out."""
         options = ida_strlist.get_strlist_options()
@@ -23,7 +26,10 @@ class IdaBackend:
         try:
             options.strtypes = list(TYPES)
             options.minlen = 4
-            return _read(idautils.Strings())
+            found = _read(idautils.Strings())
+            addresses = (address for address, _, _ in found)
+            self._bases |= dict.fromkeys(addresses, ida_nalt.get_imagebase())
+            return found
         finally:
             options.strtypes, options.minlen = saved
             if ida_kernwin.find_widget("Strings"):
@@ -36,7 +42,8 @@ class IdaBackend:
             ida_kernwin.hide_wait_box()
 
     def jump_to(self, address: int) -> None:
-        ida_kernwin.jumpto(address)
+        # starting the debugger may have moved the program
+        ida_kernwin.jumpto(address + ida_nalt.get_imagebase() - self._bases[address])
 
 
 def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
@@ -62,7 +69,10 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
             elif content := ida_bytes.get_strlit_contents(address, length, strtype):
                 text = content.decode("utf-8", "replace")
         # the upper bits hold the encoding
-        found.append((address, TYPES.get(ida_nalt.get_str_type_code(strtype), kind), text))
+        kind = TYPES.get(ida_nalt.get_str_type_code(strtype), kind)
+        if kind == "ASCII" and not text.isascii():
+            kind = ida_nalt.encoding_from_strtype(strtype) or kind
+        found.append((address, kind, text))
     return found
 
 

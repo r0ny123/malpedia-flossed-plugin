@@ -38,7 +38,7 @@ def check(show, cursor) -> None:
     wait_until(panel._cancel.isEnabled)
     panel._cancel.trigger()
     wait_until(panel._analyze.isEnabled, seconds=5)
-    assert panel._status.text() == "Cancelled"
+    assert panel._status.text().startswith("Cancelled")
     assert [row.text for row in panel._model.rows] == texts
 
 

@@ -1,6 +1,6 @@
 import pytest
 
-from malpedia_flossed_plugin.core.lookup import MAX_FIELD, Match
+from malpedia_flossed_plugin.core.lookup import MAX_FIELD, LookupFailed, Match
 from malpedia_flossed_plugin.core.strings import (
     COMMON_COLOR,
     INVALID_COLOR,
@@ -21,7 +21,7 @@ STRINGS = [
     (0x2000, "UTF-16", "PRAGMA foreign_keys=OFF;"),
     (0x3000, "ASCII", "never seen before"),
     (0x4000, "ASCII", "<!@#$%^&*>"),
-    (0x5000, "UTF-8", "ünïcode"),
+    (0x5000, "UTF-8", "Привет"),
     (0x7000, "ASCII", ""),
 ]
 
@@ -51,11 +51,33 @@ def test_a_string_over_the_limit_of_the_service_is_not_sent(config, service):
     assert service.requests == ['"FIXME"']
 
 
+def test_a_cancel_ends_the_collection(config, service):
+    seen = []
+    strings = (seen.append(number) or (number, "ASCII", "FIXME") for number in range(50_000))
+    with pytest.raises(LookupFailed, match="Cancelled"):
+        analyze(strings, config, lambda: len(seen) > 10)
+    assert len(seen) < 5000
+    assert not service.requests
+
+
+def test_a_family_only_finds_its_members():
+    rows = [
+        Row(number, "ASCII", text, True, Match(families, (), (), ()) if families else None, 95, 0)
+        for number, (text, families) in enumerate(
+            [("a", ("win.zeus",)), ("b", ("win.zeus_sphinx",)), ("win.zeus", ())]
+        )
+    ]
+    assert addresses(rows, text="family:Win.Zeus") == [0]
+    assert addresses(rows, text="win.zeus") == [0, 1, 2]
+    text = [rows[2]._replace(text="Family: smith")]
+    assert addresses(text, text="family: s") == [2]
+
+
 def test_filters(rows):
     assert addresses(rows) == [0x1000, 0x2000, 0x3000]
     assert addresses(rows, duplicates=True) == [0x1000, 0x2000, 0x3000, 0x6000]
     assert addresses(rows, trash=True) == [0x1000, 0x2000, 0x3000, 0x4000]
-    assert addresses(rows, invalid=True) == [0x1000, 0x2000, 0x3000, 0x5000]
+    assert addresses(rows, invalid=True) == [0x1000, 0x2000, 0x3000, 0x5000, 0x7000]
     assert addresses(rows, min_score=100) == [0x3000]
 
 

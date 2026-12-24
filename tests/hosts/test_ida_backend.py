@@ -45,6 +45,7 @@ def ida(monkeypatch):
         },
         "ida_kernwin": {
             "find_widget": lambda title: None,
+            "jumpto": calls.append,
             "hide_wait_box": lambda: None,
             "refresh_chooser": lambda title: calls.append("refresh"),
             "show_wait_box": lambda text: None,
@@ -53,6 +54,8 @@ def ida(monkeypatch):
             "STRTYPE_C": C,
             "STRTYPE_C_16": C_16,
             "STRTYPE_DECOMP": DECOMPILER,
+            "encoding_from_strtype": lambda strtype: "UTF-8",
+            "get_imagebase": lambda: BASE,
             "get_str_type_code": lambda strtype: strtype & 0xFF,
         },
         "ida_strlist": {
@@ -77,7 +80,7 @@ def test_strings(ida):
     assert IdaBackend().Strings() == [
         (BASE, "ASCII", "first"),
         (BASE + 6, "UTF-16", "wide"),
-        (BASE + 16, "ASCII", "ünï"),
+        (BASE + 16, "UTF-8", "ünï"),
         (BASE + 2, "derived", "http://decompiled.example"),
     ]
     assert (ida.options.strtypes, ida.options.minlen) == ([C], 5)
@@ -90,3 +93,30 @@ def test_an_open_strings_window_never_finds_the_list_cleared(ida, monkeypatch, w
     monkeypatch.setattr(sys.modules["ida_kernwin"], "find_widget", lambda title: window)
     IdaBackend().Strings()
     assert ida.calls == calls
+
+
+def test_jumps_follow_a_rebased_program(ida, monkeypatch):
+    from malpedia_flossed_plugin.ida.backend import IdaBackend
+
+    backend = IdaBackend()
+    backend.Strings()
+    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: 0x5000)
+    monkeypatch.setattr(
+        sys.modules[IdaBackend.__module__], "_read", lambda strings: [(0x5006, "", "")]
+    )
+    backend.Strings()  # the panel keeps the previous rows if this lookup fails
+    for address in (BASE + 6, 0x5006):
+        backend.jump_to(address)
+        assert ida.calls[-1] == 0x5006
+
+
+def test_any_failure_to_read_the_settings_means_the_defaults(monkeypatch):
+    def fail(*arguments):
+        raise OSError("damaged")
+
+    monkeypatch.setitem(sys.modules, "ida_settings", SimpleNamespace(get_plugin_setting=fail))
+    monkeypatch.delitem(sys.modules, "malpedia_flossed_plugin.ida.config", raising=False)
+    from malpedia_flossed_plugin.ida.config import config
+
+    assert config.request_timeout == 30
+    sys.modules.pop("malpedia_flossed_plugin.ida.config")

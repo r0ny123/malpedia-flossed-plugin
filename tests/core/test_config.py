@@ -22,7 +22,7 @@ def test_defaults():
     assert defaults.uses_public_service
 
 
-@pytest.mark.parametrize("value", ["", "soon", "0", "-1", "nan", "inf", None])
+@pytest.mark.parametrize("value", ["", "soon", "0", "-1", "nan", "inf", None, [], 10**400])
 def test_an_unusable_timeout_falls_back_to_the_default(value):
     assert config(request_timeout=value).request_timeout == 30
 
@@ -59,3 +59,12 @@ def test_binary_ninja_plugin_needs_no_packages():
     assert re.fullmatch(r"\d+\.\d+\.\d+", metadata["version"])
     assert metadata["dependencies"] == {}
     assert not (ROOT / "requirements.txt").exists()
+
+
+def test_a_snapshot_ignores_later_changes():
+    settings = {"service_url": "http://first", "request_timeout": "3"}
+    config = FlossedConfig(settings.__getitem__)
+    snapshot = config.snapshot()
+    settings.update(service_url="http://second", request_timeout="7")
+    assert (snapshot.service_url, snapshot.request_timeout) == ("http://first", 3)
+    assert (config.service_url, config.request_timeout) == ("http://second", 7)

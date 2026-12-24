@@ -4,13 +4,15 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from itertools import chain
+from itertools import chain, islice
 from typing import NamedTuple
 
 from .config import FlossedConfig
-from .lookup import MAX_FIELD, Match, look_up, paused_gc
+from .lookup import MAX_FIELD, Match, Stop, look_up, paused_gc
 
 TRASH_LIMIT = 40
+MAX_SHOWN = 20_000
+FAMILY = "family:"
 UNKNOWN_SCORE = 100.0
 INVALID_COLOR = (0x99, 0x99, 0x99)
 # the most families a string may have to get the color
@@ -85,7 +87,11 @@ def analyze(
     is_cancelled: Callable[[], bool] = lambda: False,
 ) -> list[Row]:
     """Look up (address, type, text) tuples and return them by address."""
-    strings = sorted(strings)
+    source, strings = iter(strings), []
+    while part := list(islice(source, 1000)):
+        Stop(is_cancelled).check()
+        strings += part
+    strings.sort()
     texts = {text: is_valid(text) for _, _, text in strings}
     valid = [text for text in texts if texts[text]]
     matches = look_up(valid, config.service_url, config.request_timeout, is_cancelled)
@@ -102,13 +108,26 @@ def select(rows: Iterable[Row], options: Filter) -> list[Row]:
     rows = [
         row
         for row in rows
-        if (row.score >= options.min_score if row.valid else options.invalid)
-        and (options.trash or row.trash_score < TRASH_LIMIT)
+        if (
+            row.score >= options.min_score and (options.trash or row.trash_score < TRASH_LIMIT)
+            if row.valid
+            else options.invalid
+        )
     ]
     if not options.duplicates:
         seen = set()
         rows = [row for row in rows if not (row.text in seen or seen.add(row.text))]
-    if needle := options.text.casefold():
+    needle = options.text.casefold()
+    if needle.startswith(FAMILY):
+        family = needle.removeprefix(FAMILY).strip()
+        of_family = [
+            row
+            for row in rows
+            if row.match and family in (name.casefold() for name in row.match.families)
+        ]
+        if of_family:
+            return of_family
+    if needle:
         matches = [row.match for row in rows if row.match]
         names = set().union(*(match.families + match.tags for match in matches))
         absent = {name for name in names if needle in name.casefold()}.isdisjoint
@@ -136,6 +155,12 @@ def rank_families(rows: Iterable[Row]) -> list[FamilyScore]:
             total[1] += count
     ranking = [FamilyScore(family, *total) for family, total in totals.items()]
     return sorted(ranking, key=lambda entry: (-entry.score, entry.family))
+
+
+def preview(text: str) -> str:
+    """The hosts need many seconds to lay out a text of megabytes."""
+    shown = printable(text[: MAX_SHOWN + 1])
+    return shown if len(shown) <= MAX_SHOWN else shown[:MAX_SHOWN] + " …"
 
 
 def printable(text: str) -> str:

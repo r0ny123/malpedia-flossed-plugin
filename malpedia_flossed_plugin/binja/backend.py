@@ -13,6 +13,8 @@ CHUNK = 1 << 16
 
 
 class BinjaBackend:
+    STEP = "Waiting for the analysis to end, then looking up strings"
+
     def __init__(self, view: BinaryView):
         self._view = view
 
@@ -29,6 +31,8 @@ class BinjaBackend:
             if not 0 <= offset <= len(chunk) - size:
                 base, offset = string.start, 0
                 chunk = view.read(base, max(CHUNK, size))
+                if len(chunk) < size and len(chunk := view.read(base, size)) < size:
+                    continue
             kind = TYPES.get(string.type, "")
             # Binary Ninja finds little-endian strings only, whatever the architecture
             encoding = f"{kind}-LE" if kind in ("UTF-16", "UTF-32") else "UTF-8"

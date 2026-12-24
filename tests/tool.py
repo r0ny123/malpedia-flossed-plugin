@@ -1,10 +1,10 @@
 """Starts the real IDA or Binary Ninja for a test."""
 
-import contextlib
 import os
 import subprocess
 from pathlib import Path
 
+TIMEOUT = 60
 SOURCE = """
 const char *first = "FIXME";
 const unsigned short *second = u"PRAGMA foreign_keys=OFF;";
@@ -30,8 +30,13 @@ def start(command, folder, service, stuck, **environment):
     }
     # neither the output, which names the owner of the license, nor a traceback with the
     # environment may reach the log
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        subprocess.run([*command, program], env=environment, timeout=60, capture_output=True)
+    try:
+        ended = subprocess.run(
+            [*command, program], env=environment, timeout=TIMEOUT, capture_output=True
+        )
+        end = f"exit status {ended.returncode}"
+    except subprocess.TimeoutExpired:
+        end = f"still running after {TIMEOUT} s"
     result = report.read_text(encoding="utf-8") if report.exists() else "the tool reported nothing"
-    if result != "passed":
-        raise AssertionError(result)
+    if (result, end) != ("passed", "exit status 0"):
+        raise AssertionError(f"{result}, {end}")

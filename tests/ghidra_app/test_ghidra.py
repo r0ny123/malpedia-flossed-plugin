@@ -131,6 +131,79 @@ def test_cancel(tool, program, stuck):
     assert script.printed == [f"Looking up strings at {address}"]
 
 
+def test_a_cancel_while_ranking_shows_nothing(tool, program, service, monkeypatch):
+    from malpedia_flossed_plugin.ghidra import run
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY
+
+    tool.getOptions(CATEGORY).setString("Service URL", service.url)
+    ranked = []
+    monkeypatch.setattr(run, "rank_families", lambda rows: ranked.append(rows) or [])
+    script = script_of(tool, program, None, lambda: bool(ranked))
+    run.run(script)
+    assert ranked and script.printed == [f"Looking up strings at {service.url}"]
+
+
+def test_a_failure_is_shown_with_a_title(tool, program, service, monkeypatch):
+    from malpedia_flossed_plugin.ghidra import run
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY
+
+    shown = []
+    monkeypatch.setattr(run, "Msg", SimpleNamespace(showWarn=lambda *texts: shown.append(texts)))
+    tool.getOptions(CATEGORY).setString("Service URL", service.url)
+    service.failures = [(500, {}, b"")]
+    run.run(script_of(tool, program, None))
+    run.run(script_of(tool, None, None))
+    assert [title for _, _, title, _ in shown] == [run.TITLE] * 2
+    assert "HTTP 500" in shown[0][3]
+
+
+def test_a_program_closed_while_the_table_is_built(program, dialog):
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import show
+
+    row = Row(0, "ASCII", "text", True, None, 100.0, 0)
+    show(dialog, [row], {0: program.getMinAddress()}, lambda: True)
+    assert not dialog.isShowing()
+
+
+def test_a_cut_off_cell_shows_its_text_on_hovering(program, dialog):
+    from java.awt.event import MouseEvent
+
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import show
+
+    text = "4d5a" * 100
+    row = Row(0, "ASCII", text, True, None, 100.0, 0)
+    show(dialog, [row], {0: program.getMinAddress()}, lambda: False)
+    table = dialog.getTable()
+
+    def hovered():
+        column = table.convertColumnIndexToView(table.getColumn("String").getModelIndex())
+        cell = table.getCellRect(0, column, True)
+        x, y = int(cell.getX()) + 5, int(cell.getY()) + 5
+        return MouseEvent(table, MouseEvent.MOUSE_MOVED, 0, 0, x, y, 0, False)
+
+    wait_until(lambda: "4d5a4d5a" in str(table.getToolTipText(hovered())))
+    assert any("ToolTipManager" in str(listener) for listener in table.getMouseListeners())
+
+
+def test_a_lookup_keeps_its_settings(tool):
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY, load
+
+    tool.getOptions(CATEGORY).setString("Service URL", "http://first")
+    config, _ = load(tool)
+    tool.getOptions(CATEGORY).setString("Service URL", "http://second")
+    assert config.service_url == "http://first"
+
+
+def test_a_shortened_cell_says_so(tool):
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import COLUMNS
+
+    text = "4d5a" * 10_000
+    assert COLUMNS[0][2](Row(0, "ASCII", text, True, None, 100, 0)) == text[:20_000] + " …"
+
+
 def test_every_column_sorts(program, dialog):
     from docking.widgets.table import TableSortState
 
@@ -147,7 +220,7 @@ def test_every_column_sorts(program, dialog):
         rows.append(
             Row(at, ("ASCII", "UTF-16")[at % 2], f"{at * 7919 % count}", True, match, at % 90, 0)
         )
-    show(dialog, rows, {at: base.add(at) for at in range(count)})
+    show(dialog, rows, {at: base.add(at) for at in range(count)}, lambda: False)
     expected = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
 
     def shows(name, values):
@@ -168,6 +241,58 @@ def test_every_column_sorts(program, dialog):
             dialog.setSortState(state)
             values = sorted(map(value, rows), reverse=not ascending)
             wait_until(lambda name=name, values=values: shows(name, values))
+
+
+def test_a_second_column_sorts_equal_values(program, dialog):
+    from docking.widgets.table import TableSortStateEditor
+
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import show
+
+    base = program.getMinAddress()
+    texts = ["bbb", "a", "dddd", "cc"]
+    rows = [Row(at, "ASCII", text, True, None, 100.0, 0) for at, text in enumerate(texts)]
+    show(dialog, rows, {at: base.add(at) for at in range(4)}, lambda: False)
+    table = dialog.getTable()
+
+    def shown():
+        column = table.convertColumnIndexToView(table.getColumn("String").getModelIndex())
+        return [str(table.getValueAt(row, column)) for row in range(table.getRowCount())]
+
+    wait_until(lambda: shown() == ["dddd", "bbb", "cc", "a"])
+    for ascending in (True, False):
+        editor = TableSortStateEditor()
+        editor.addSortedColumn(table.getColumn("Score").getModelIndex())
+        editor.addSortedColumn(table.getColumn("String").getModelIndex())
+        if not ascending:
+            editor.flipColumnSortDirection(table.getColumn("String").getModelIndex())
+        dialog.setSortState(editor.createTableSortState())
+        wait_until(lambda up=ascending: shown() == sorted(texts, reverse=not up))
+
+
+def test_an_unreadable_string_is_left_out(program):
+    from ghidra.program.model.data import (
+        PascalString255DataType,
+        TerminatedStringDataType,
+        TerminatedUnicode32DataType,
+    )
+
+    from malpedia_flossed_plugin.ghidra.backend import GhidraBackend
+
+    transaction = program.startTransaction("strings")
+    base = program.getMinAddress()
+    memory, listing = program.getMemory(), program.getListing()
+    memory.setBytes(base.add(0x100), b"??...\0")
+    listing.createData(base.add(0x100), TerminatedStringDataType.dataType)
+    listing.createData(base.add(0xFFF0), PascalString255DataType.dataType)
+    memory.setByte(base.add(0xFFF0), 100)  # characters, more than there are
+    memory.setBytes(base.add(0x200), "a\ud800\0".encode("utf-32-le", "surrogatepass"))
+    listing.createData(base.add(0x200), TerminatedUnicode32DataType.dataType)
+    program.endTransaction(transaction, True)
+    backend = GhidraBackend(program)
+    found = {str(backend.addresses[at]): text for at, _, text in backend.Strings()}
+    assert found["00001100"] == "??..."
+    assert "00010ff0" not in found and "00001200" not in found
 
 
 def wait_until(condition):
