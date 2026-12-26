@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QFont,
+    QFontMetrics,
     QIcon,
     QKeyEvent,
     QKeySequence,
@@ -112,6 +113,10 @@ def _analyze_and_rank(
     return rows, rank_families(rows)
 
 
+def _relocated(rows: list[Row], moved: Callable[[int], int]) -> list[Row]:
+    return [row._replace(address=moved(row.address)) for row in rows]
+
+
 class StringModel(QAbstractTableModel):
     # header, sort key, displayed text
     COLUMNS = (
@@ -195,6 +200,8 @@ class FlossedWidget(QWidget):
         self._kept: Row | None = None
         self._task: Task | None = None
         self._informed = False
+        self._exact_family = False
+        self._moves: list[Callable[[int], int]] = []
 
         self._analyze = QAction("Analyze", self)
         self._analyze.setToolTip("Look up the strings of this binary")
@@ -221,7 +228,7 @@ class FlossedWidget(QWidget):
 
         self._refresh_timer = QTimer(self, singleShot=True, interval=150)
         self._refresh_timer.timeout.connect(self._refresh)
-        self._search.textChanged.connect(self._refresh_timer.start)
+        self._search.textChanged.connect(self._filter_changed)
         self._score.valueChanged.connect(lambda: self._refresh_timer.start())
         for action in (self._invalid, self._trash, self._duplicates):
             action.setCheckable(True)
@@ -251,13 +258,14 @@ class FlossedWidget(QWidget):
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.sortByColumn(StringModel.SCORE, Qt.SortOrder.DescendingOrder)
         self._table.verticalHeader().hide()
-        self._table.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
+        height = max(QFontMetrics(shown).height() for shown in (font or self.font(), self.font()))
+        self._table.verticalHeader().setDefaultSectionSize(height + 6)
         self._table.horizontalHeader().setSectionResizeMode(
             StringModel.STRING, QHeaderView.ResizeMode.Stretch
         )
         self._table.horizontalHeader().setHighlightSections(False)
-        for column in (StringModel.FAMILIES, StringModel.SCORE):
-            self._table.horizontalHeader().resizeSection(column, 65)
+        # the strings would shrink to almost nothing in a narrow panel
+        self._table.horizontalHeader().setMinimumSectionSize(100)
         self._table.typed.connect(self._start_filter)
         self._table.doubleClicked.connect(lambda index: self._jump())
         self._table.selectionModel().selectionChanged.connect(self._show_details)
@@ -275,7 +283,7 @@ class FlossedWidget(QWidget):
         self._families.setToolTip("Added up scores of all strings. Click a family to filter by it.")
         self._families.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._families.header().setStretchLastSection(False)
-        self._families.itemClicked.connect(lambda item: self._search.setText(FAMILY + item.text(0)))
+        self._families.itemClicked.connect(self._choose_family)
 
         for view in (self._table, self._families, self._details):
             view.installEventFilter(self)
@@ -299,11 +307,25 @@ class FlossedWidget(QWidget):
         layout.addWidget(self._status)
 
         if config.auto_analyze:
-            self._informed = config.uses_public_service
             # a child, so that it does not outlive the panel
             start = QTimer(self, singleShot=True)
-            start.timeout.connect(self.analyze)
+            start.timeout.connect(self._start_automatically)
             start.start()
+
+    def _start_automatically(self) -> None:
+        # the user may have been faster
+        if self._task is None and self._config.auto_analyze:
+            self._informed = self._config.uses_public_service
+            self.analyze()
+
+    def _filter_changed(self) -> None:
+        self._exact_family = False
+        self._refresh_timer.start()
+
+    def _choose_family(self, item: QTreeWidgetItem) -> None:
+        self._search.setText(FAMILY + item.text(0))
+        self._exact_family = True
+        self._refresh_timer.start()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -364,6 +386,7 @@ class FlossedWidget(QWidget):
             return
         task.done.connect(self._show_results)
         task.failed.connect(self._show_error)
+        self._moves = []
         try:
             strings = self._backend.Strings(task.cancelled.is_set)
             if task.cancelled.is_set():
@@ -404,6 +427,8 @@ class FlossedWidget(QWidget):
         self._set_running(False)
         self._message = ""
         self._rows, ranking = results
+        for moved in self._moves:
+            self._rows = _relocated(self._rows, moved)
         self._known = sum(row.match is not None for row in self._rows)
         self._families.clear()
         for entry in ranking[:MAX_RANKED]:
@@ -415,6 +440,15 @@ class FlossedWidget(QWidget):
             self._families.resizeColumnToContents(column)
         self._refresh()
 
+    def relocate(self, moved: Callable[[int], int]) -> None:
+        """Follows the strings, given the new address for an old one."""
+        self._moves.append(moved)  # a running lookup has the old addresses too
+        rows = _relocated(self._rows, moved)
+        by_id = dict(zip(map(id, self._rows), rows, strict=True))
+        self._model.rows = [by_id[id(row)] for row in self._model.rows]
+        self._rows = rows
+        self._refresh()
+
     def _refresh(self) -> None:
         options = Filter(
             text=self._search.text(),
@@ -422,13 +456,15 @@ class FlossedWidget(QWidget):
             invalid=self._invalid.isChecked(),
             trash=self._trash.isChecked(),
             duplicates=self._duplicates.isChecked(),
+            exact_family=self._exact_family,
         )
         self._model.set_rows(select(self._rows, options))
         self._show_message(self._message)
 
     def _show_message(self, message: str) -> None:
         """Shows the counts of the last result, after the message if there is one."""
-        self._message = message
+        # an address that is no web service may answer with anything
+        message = self._message = preview(message, 500)
         shown, total = len(self._model.rows), len(self._rows)
         counts = f"{shown} shown, {self._known} known, {total} strings in total"
         if message and self._rows:
@@ -469,7 +505,7 @@ class FlossedWidget(QWidget):
             return
         lines = [preview(row.text), ""]
         if not row.text.isprintable():
-            lines.append("Control and invisible characters are shown as escapes such as \\n")
+            lines.append("Control and invisible characters are shown like \\n, a backslash as \\\\")
         if row.match:
             lines += [
                 f"Tags: {', '.join(sorted(row.match.tags)) or 'none'}",

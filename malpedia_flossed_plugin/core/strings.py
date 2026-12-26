@@ -60,6 +60,8 @@ class Filter:
     invalid: bool = False
     trash: bool = False
     duplicates: bool = False
+    # the text names a family even if no string has it
+    exact_family: bool = False
 
 
 def is_valid(text: str) -> bool:
@@ -94,7 +96,10 @@ def analyze(
         Stop(is_cancelled).check()
         strings += part
     strings.sort()
-    texts = {text: is_valid(text) for _, _, text in strings}
+    texts = {}
+    for _, _, text in strings:
+        if text not in texts:
+            texts[text] = is_valid(text)
     valid = [text for text in texts if texts[text]]
     matches = look_up(valid, config.service_url, config.request_timeout, is_cancelled)
     with paused_gc():
@@ -124,7 +129,7 @@ def select(rows: list[Row], options: Filter) -> list[Row]:
     if not options.duplicates:
         seen = set()
         rows = [row for row in rows if not (row.text in seen or seen.add(row.text))]
-    if members:
+    if members or options.exact_family:
         rows = [row for row in rows if id(row.match) in members]
     elif needle:
         named = _matches_with(rows, lambda name: needle in name, "families", "tags")
@@ -180,4 +185,6 @@ def printable(text: str) -> str:
     """Escape control and bidirectional characters so a sample cannot disguise its strings."""
     if text.isprintable():
         return text
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+    return "".join(
+        char if char.isprintable() and char != "\\" else ascii(char)[1:-1] for char in text
+    )

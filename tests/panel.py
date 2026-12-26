@@ -8,9 +8,9 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
 
-def run(show, cursor, leave) -> None:
+def run(show, cursor, leave, rebase=None) -> None:
     try:
-        check(show, cursor)
+        check(show, cursor, rebase)
         report = "passed"
     except Exception:
         report = traceback.format_exc()
@@ -18,7 +18,7 @@ def run(show, cursor, leave) -> None:
     leave()
 
 
-def check(show, cursor) -> None:
+def check(show, cursor, rebase=None) -> None:
     show()
     wait_until(lambda: panels())
     panel = panels()[0]
@@ -34,6 +34,10 @@ def check(show, cursor) -> None:
     panel._table.selectRow(texts.index("FIXME"))
     panel._jump()
     wait_until(lambda: cursor() == rows["FIXME"].address)
+    if rebase:
+        rebase(0x1000)
+        panel._jump()
+        wait_until(lambda: cursor() == rows["FIXME"].address + 0x1000)
 
     analyze(panel, "FLOSSED_STUCK")
     wait_until(panel._cancel.isEnabled)

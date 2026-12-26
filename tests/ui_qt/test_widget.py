@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence, QPalette  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeyEvent, QKeySequence, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from malpedia_flossed_plugin.core import lookup  # noqa: E402
@@ -56,7 +56,7 @@ def widget(application, config):
     wait_until(widget._analyze.isEnabled)
     yield widget
     widget.deleteLater()
-    application.processEvents()
+    application.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
 
 
 def cell(widget, row, column):
@@ -149,6 +149,18 @@ def test_only_one_lookup_runs_and_any_error_ends_it(widget):
 
 def test_the_status_is_plain_text(widget):
     assert widget._status.textFormat() == Qt.TextFormat.PlainText
+    widget._show_message("garbage" * 9999)
+    assert len(widget._status.text()) < 700
+
+
+def test_the_strings_stay_readable(application, config):
+    font = QFont(application.font().family(), 40)
+    widget = FlossedWidget(Backend(), config, lambda: None, font)
+    widget.resize(500, 500)
+    widget.show()
+    assert widget._table.columnWidth(widget._model.STRING) >= 100
+    assert widget._table.verticalHeader().defaultSectionSize() > QFontMetrics(font).height()
+    shiboken6.delete(widget)
 
 
 def test_the_public_service_is_only_used_after_the_notice(application, monkeypatch):
@@ -186,10 +198,12 @@ def test_the_panel_may_be_deleted_while_the_notice_is_open(application, monkeypa
     assert not shiboken6.isValid(widget) and not unhandled
 
 
-def test_analyze_on_open_needs_no_click(application, service):
-    settings = {"service_url": service.url, "request_timeout": "5", "auto_analyze": True}
-    widget = FlossedWidget(Backend(), FlossedConfig(settings.__getitem__), lambda: None)
-    wait_until(lambda: widget._model.rowCount() == 2)
+def test_analyze_on_open_needs_no_click_or_notice(application, monkeypatch):
+    sent = []
+    monkeypatch.setattr(lookup, "_send", lambda *arguments: sent.append(arguments) or b"")
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda box: pytest.fail("asked"))
+    widget = FlossedWidget(Backend(), FlossedConfig({"auto_analyze": True}.get), lambda: None)
+    wait_until(lambda: sent and widget._analyze.isEnabled())
 
 
 @pytest.mark.parametrize("color", ["#101010", "#f0f0f0"])
@@ -463,6 +477,7 @@ def test_enter_with_another_modifier_belongs_to_the_host(application, widget):
     action.triggered.connect(lambda: used.append("host"))
     window.addAction(action)
     window.show()
+    window.activateWindow()
     assert QTest.qWaitForWindowActive(window)
     widget._table.selectRow(0)
     widget._table.setFocus()
@@ -475,6 +490,7 @@ def test_enter_with_another_modifier_belongs_to_the_host(application, widget):
 
 def test_typing_in_the_table_filters(widget):
     widget.show()
+    widget.activateWindow()
     assert QTest.qWaitForWindowActive(widget)
     widget._table.setFocus()
     QTest.keyClicks(QtWidgets.QApplication.focusWidget(), "p")
@@ -514,3 +530,61 @@ def test_a_replaced_result_is_released(widget):
     del text, value
     gc.collect()
     assert gone() is None
+
+
+@pytest.mark.parametrize("change", ["cancel", "setting"])
+def test_an_automatic_start_that_is_outdated_stays_away(application, monkeypatch, change):
+    settings = {"service_url": "http://private", "auto_analyze": True}
+    backend, ended = Backend(), threading.Event()
+
+    def strings(is_cancelled):
+        while not is_cancelled():
+            time.sleep(0.001)
+        yield 0x1000, "ASCII", "FIXME"
+
+    backend.Strings = strings
+    monkeypatch.setattr(lookup, "_send", lambda *arguments: pytest.fail("sent the strings"))
+    failed = panel._explain
+    monkeypatch.setattr(panel, "_explain", lambda error: ended.set() or failed(error))
+    widget = FlossedWidget(backend, FlossedConfig(settings.get), lambda: None)
+    if change == "cancel":
+        widget.analyze()
+        widget._cancel.trigger()
+        assert ended.wait(5)
+    else:
+        settings["auto_analyze"] = False
+    QTest.qWait(50)
+    assert widget._analyze.isEnabled() and not widget._rows
+    assert widget._status.text() == ("Cancelled" if change == "cancel" else "Not analyzed yet")
+    shiboken6.delete(widget)
+
+
+def test_a_clicked_family_stays_one_after_the_next_lookup(widget, monkeypatch):
+    widget._families.itemClicked.emit(widget._families.topLevelItem(0), 0)
+    text = widget._search.text()
+    monkeypatch.setattr(
+        panel, "_analyze_and_rank", lambda *arguments: ([row._replace(text=text)], [])
+    )
+    row = widget._rows[0]._replace(match=None, trash_score=0)
+    widget.analyze()
+    wait_until(widget._analyze.isEnabled)
+    assert widget._model.rowCount() == 0
+    widget._search.setText(text[:-1])
+    wait_until(lambda: widget._model.rowCount() == 1)
+
+
+def test_the_rows_follow_moved_strings(widget, monkeypatch):
+    widget._table.selectRow(1)
+    widget.relocate(lambda address: address + 0x100)
+    assert [cell(widget, row, 0) for row in range(2)] == ["0x2100", "0x1100"]
+    widget._jump()
+    assert widget._backend.jumps == [0x1100]
+
+    release, send = threading.Event(), lookup._send
+    monkeypatch.setattr(lookup, "_send", lambda *a: release.wait(5) and send(*a))
+    widget.analyze()
+    widget.relocate(lambda address: address + 0x200)
+    assert [cell(widget, row, 0) for row in range(2)] == ["0x2300", "0x1300"]
+    release.set()
+    wait_until(widget._analyze.isEnabled)
+    assert [cell(widget, row, 0) for row in range(2)] == ["0x2200", "0x1200"]

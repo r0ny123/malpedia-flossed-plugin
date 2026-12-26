@@ -39,4 +39,4 @@ def run(script) -> None:
     if is_cancelled():
         return
     script.println("\n".join(lines))
-    show(script.createTableChooserDialog(TITLE, None), shown, backend.address_map, is_cancelled)
+    show(script.createTableChooserDialog(TITLE, None), shown, backend.places, is_cancelled)

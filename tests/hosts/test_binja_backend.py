@@ -107,3 +107,30 @@ def test_data_opens_in_the_linear_view_if_the_graph_cannot_show_it(backend):
     assert view.visited == [("Graph:PE", BASE)]
     backend(view).jump_to(BASE + 6)
     assert view.visited[1:] == [("Graph:PE", BASE + 6), ("Linear:PE", BASE + 6)]
+    view.view = "Types:PE"
+    backend(view).jump_to(BASE)
+    assert view.visited[3:] == [("Linear:PE", BASE)]
+
+
+def test_a_string_with_many_references_is_read_once_and_can_be_cancelled(backend):
+    class Value:
+        reads = 0
+
+        def __str__(self):
+            Value.reads += 1
+            return "shared"
+
+    view, visited = View(), []
+
+    def references(string):
+        for address in range(100):
+            visited.append(address)
+            yield SimpleNamespace(address=address)
+
+    view.strings, view.derived_strings = (), [SimpleNamespace(location=None, value=Value())]
+    view.get_derived_string_code_refs = references
+    assert len(list(backend(view).Strings(lambda: False))) == 100
+    assert Value.reads == 1
+    visited.clear()
+    assert len(list(backend(view).Strings(lambda: len(visited) > 5))) == 5
+    assert len(visited) == 6

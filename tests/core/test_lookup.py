@@ -1,6 +1,7 @@
 import csv
 import gzip
 import json
+import socket
 import threading
 import time
 import tracemalloc
@@ -15,6 +16,16 @@ from malpedia_flossed_plugin.core import lookup
 from malpedia_flossed_plugin.core.lookup import LookupFailed, look_up
 
 KNOWN = "PRAGMA foreign_keys=OFF;"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Lets the waits for a rate limit pass 50 times faster."""
+    wait = lookup.Stop.wait
+    monkeypatch.setattr(lookup.Stop, "wait", lambda stop, time: wait(stop, time / 50))
+    clock = SimpleNamespace(monotonic=lambda: 50 * time.monotonic(), time=time.time)
+    monkeypatch.setattr(lookup, "time", clock)
+    return clock.monotonic
 
 
 def test_one_request_answers_every_string(service):
@@ -97,13 +108,16 @@ def test_a_smaller_body_limit_halves_the_batch(service):
         look_up(["a" * 50], service.url, 5)
 
 
-def test_a_short_rate_limit_is_waited_out(service, monkeypatch):
+def test_a_short_rate_limit_is_waited_out(service, monkeypatch, clock):
     monkeypatch.setattr(lookup, "ATTEMPTS", 2)
     service.failures = [(429, {"Retry-After": "0"}, b"")] * lookup.ATTEMPTS
     assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
-    service.failures = [(429, {"Retry-After": "0"}, b"")] * (lookup.ATTEMPTS + 1)
+    service.failures = [(429, {"Retry-After": "5"}, b"")] * (lookup.ATTEMPTS + 1)
     with pytest.raises(LookupFailed, match="429"):
         look_up(["FIXME"], service.url, 5)
+    refused = clock()
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+    assert clock() - refused >= 5
 
 
 def test_the_waits_for_a_rate_limit_grow(service, monkeypatch):
@@ -115,19 +129,19 @@ def test_the_waits_for_a_rate_limit_grow(service, monkeypatch):
     assert [wait for wait in waits if wait] == [6, 7, 8, 9, 10]
 
 
-def test_a_longer_rate_limit_also_holds_who_already_waits():
+def test_a_longer_rate_limit_also_holds_who_already_waits(clock):
     turns, starts = lookup.Turns(), []
 
     def wait():
         turns.wait(lookup.Stop(lambda: False))
-        starts.append(time.monotonic())
+        starts.append(clock())
 
-    turns.refused(1)
+    turns.refused(10)
     thread = threading.Thread(target=wait)
     thread.start()
     time.sleep(0.05)
-    until = time.monotonic() + 1.4
-    turns.refused(1.4)
+    until = clock() + 14
+    turns.refused(14)
     thread.join(5)
     assert starts[0] >= until
 
@@ -357,28 +371,50 @@ def test_a_cancel_during_the_last_request_counts(monkeypatch, status):
     assert len(sent) == 1
 
 
-def test_a_cancel_while_connecting_keeps_the_strings_back(service, monkeypatch):
-    cancelled, connect = threading.Event(), HTTPConnection.connect
-
-    def slow(connection):
-        cancelled.set()
-        time.sleep(0.2)
-        connect(connection)
-
-    monkeypatch.setattr(HTTPConnection, "connect", slow)
-    sent, send = [], HTTPConnection.send
+@pytest.mark.parametrize(("step", "sent_before"), [("connect", 0), ("send", 1)])
+def test_a_cancel_keeps_the_strings_back(service, monkeypatch, step, sent_before):
+    cancelled, sent, send = threading.Event(), [], HTTPConnection.send
     monkeypatch.setattr(
         HTTPConnection, "send", lambda *arguments: send(*arguments) or sent.append(arguments)
     )
+    original = getattr(HTTPConnection, step)
+
+    def slow(*arguments):
+        original(*arguments)
+        cancelled.set()
+        time.sleep(0.2)
+
+    monkeypatch.setattr(HTTPConnection, step, slow)
     before = set(threading.enumerate())
     with pytest.raises(LookupFailed, match="Cancelled"):
         look_up(["FIXME"], service.url, 5, cancelled.is_set)
     for thread in set(threading.enumerate()) - before:
         thread.join(1)
-    assert not sent
+    assert len(sent) == sent_before
 
 
-def test_a_stuck_request_does_not_hold_up_the_next_lookup(service, monkeypatch):
+def test_a_rate_limit_also_holds_a_request_that_is_connecting(service, monkeypatch, clock):
+    refused, sent = [], []
+    connect, send = HTTPConnection.connect, HTTPConnection.send
+
+    def connecting(connection):
+        connect(connection)
+        if not refused:
+            lookup._turns[service.url].refused(5)
+            refused.append(clock())
+            connection.sock.shutdown(socket.SHUT_RDWR)  # idle for too long
+
+    def sending(connection, data):
+        send(connection, data)  # connects first
+        sent.append(clock())
+
+    monkeypatch.setattr(HTTPConnection, "connect", connecting)
+    monkeypatch.setattr(HTTPConnection, "send", sending)
+    assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
+    assert sent[0] - refused[0] >= 5 - 0.1
+
+
+def test_a_stuck_request_does_not_hold_up_the_next_lookup(service, monkeypatch, clock):
     stuck, release, send = threading.Event(), threading.Event(), lookup._send
 
     def held(body, url, timeout):
@@ -443,17 +479,17 @@ def test_a_python_without_certificates_gets_them(monkeypatch, tmp_path, platform
     assert loaded == [str(bundle)] * loads
 
 
-def test_requests_not_sent_yet_respect_a_rate_limit(monkeypatch):
+def test_requests_not_sent_yet_respect_a_rate_limit(monkeypatch, clock):
     refused, starts = threading.Event(), {}
 
     def send(body, url, timeout):
         field = b"".join(body).decode().strip().strip('"')
-        starts.setdefault(field, []).append(time.monotonic())
+        starts.setdefault(field, []).append(clock())
         if field == "first" and not refused.is_set():
             refused.set()
-            raise HTTPError(url, 429, "", {"Retry-After": "1"}, None)
+            raise HTTPError(url, 429, "", {"Retry-After": "5"}, None)
         refused.wait(5)
-        time.sleep(0.05)
+        time.sleep(0.02)
         return json.dumps({"data": [{"string": field, "matched": False}]}).encode()
 
     monkeypatch.setattr(lookup, "CONNECTIONS", 2)
@@ -461,8 +497,8 @@ def test_requests_not_sent_yet_respect_a_rate_limit(monkeypatch):
     monkeypatch.setattr(lookup, "_send", send)
     assert look_up(["first", "second", "third"], "http://limited", 5) == {}
     later = sorted([starts["first"][1], starts["third"][0]])
-    assert later[0] - starts["first"][0] >= 1
-    assert later[1] - later[0] >= 1
+    assert later[0] - starts["first"][0] >= 5
+    assert later[1] - later[0] >= 5
 
 
 @pytest.mark.parametrize("families", [None, [], ["a"]])
@@ -472,6 +508,24 @@ def test_a_match_with_another_number_of_families_is_refused(service, families):
     service.failures = [(200, {}, body)]
     with pytest.raises(LookupFailed):
         look_up(["FIXME"], service.url, 5)
+
+
+@pytest.mark.parametrize(
+    ("answer", "entry"),
+    [
+        ({"status": "failed"}, {"matched": False}),
+        ({}, {"matched": False, "families": ["a"]}),
+        ({}, {"matched": True, "families": ["a"], "family_count": True}),
+        ({}, {"matched": True, "families": ["a", "a"], "family_count": 2}),
+        ({}, {"matched": True, "families": ["a", "a"]}),
+    ],
+)
+def test_an_answer_that_contradicts_itself_is_refused(service, answer, entry):
+    body = json.dumps({**answer, "data": [{"string": "FIXME", **entry}]}).encode()
+    service.failures = [(200, {}, body), (200, {}, b"[]")]
+    for _ in range(2):
+        with pytest.raises(LookupFailed, match="did not answer like"):
+            look_up(["FIXME"], service.url, 5)
 
 
 @pytest.mark.parametrize("coding", ["GZip", "x-gzip"])

@@ -46,6 +46,7 @@ def ida(monkeypatch):
             "get_bytes": lambda address, size: DATA[address - BASE :][:size],
             "get_strlit_contents": get_strlit_contents,
         },
+        "ida_idp": {"IDB_Hooks": object, "IDP_Hooks": object},
         "ida_kernwin": {
             "find_widget": lambda title: None,
             "jumpto": calls.append,
@@ -98,20 +99,30 @@ def test_an_open_strings_window_never_finds_the_list_cleared(ida, monkeypatch, w
     assert ida.calls == calls
 
 
-def test_jumps_follow_a_rebased_program(ida, monkeypatch):
-    from malpedia_flossed_plugin.ida.backend import IdaBackend
+def test_addresses_follow_moved_segments(ida, monkeypatch):
+    from malpedia_flossed_plugin.ida.backend import Moves, Undo
 
-    backend = IdaBackend()
-    shown = backend.Strings()[1][0]
-    # another string moves to the address of the first
-    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: BASE + 6)
-    monkeypatch.setattr(
-        sys.modules[IdaBackend.__module__], "_read", lambda strings: [(BASE + 6, "", "")]
-    )
-    # the panel keeps the previous rows if this lookup fails
-    for address, target in ((backend.Strings()[0][0], BASE + 6), (shown, BASE + 12)):
-        backend.jump_to(address)
-        assert ida.calls[-1] == target
+    reported = []
+    moves = Moves(reported.append)
+    moves.allsegs_moved([])  # IDA refused the move
+    assert not reported
+    # at once: the second segment takes the place of the first
+    info = [
+        SimpleNamespace(_from=0x2000, size=0x1000, to=0x1000),
+        SimpleNamespace(_from=0x1000, size=0x800, to=0x9000),
+    ]
+    moves.allsegs_moved(info)
+    before = [0xFFF, 0x1000, 0x17FF, 0x1800, 0x2000, 0x2FFF, 0x3000]
+    after = [0xFFF, 0x9000, 0x97FF, 0x1800, 0x1000, 0x1FFF, 0x3000]
+    assert [reported[0](address) for address in before] == after
+    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: BASE + 0x100)
+    for _ in range(2):
+        Undo(moves).ev_ending_undo("Rebase", True)
+    assert len(reported) == 2 and reported[1](0x2000) == 0x2100
+    monkeypatch.setattr(sys.modules["ida_nalt"], "get_imagebase", lambda: BASE + 0x200)
+    moves.allsegs_moved(info)
+    Undo(moves).ev_ending_undo("Rename", True)
+    assert len(reported) == 3
 
 
 def test_a_failed_refresh_of_the_strings_window_closes_the_wait_box(ida, monkeypatch):

@@ -1,4 +1,8 @@
+from bisect import bisect
+from collections.abc import Callable
+
 import ida_bytes
+import ida_idp
 import ida_kernwin
 import ida_nalt
 import ida_strlist
@@ -17,16 +21,13 @@ is_synthetic = getattr(
 class IdaBackend:
     def Strings(self, is_cancelled=None) -> list[tuple[int, str, str]]:
         """Collect C and UTF-16 strings; IDA's own defaults leave UTF-16 out."""
-        # the panel keeps these addresses even if a later lookup fails
-        address_type = type("Address", (int,), {"__slots__": (), "base": ida_nalt.get_imagebase()})
         options = ida_strlist.get_strlist_options()
         saved = list(options.strtypes), options.minlen
         ida_kernwin.show_wait_box("HIDECANCEL\nCollecting strings")
         try:
             options.strtypes = list(TYPES)
             options.minlen = 4
-            found = _read(idautils.Strings())
-            return [(address_type(address), kind, text) for address, kind, text in found]
+            return _read(idautils.Strings())
         finally:
             options.strtypes, options.minlen = saved
             try:
@@ -41,8 +42,42 @@ class IdaBackend:
                 ida_kernwin.hide_wait_box()
 
     def jump_to(self, address: int) -> None:
-        # starting the debugger may have moved the program
-        ida_kernwin.jumpto(address + ida_nalt.get_imagebase() - address.base)
+        ida_kernwin.jumpto(address)
+
+
+class Moves(ida_idp.IDB_Hooks):
+    """Reports moved segments, also those that the debugger moves when it starts."""
+
+    def __init__(self, relocate: Callable[[Callable[[int], int]], None]):
+        super().__init__()
+        self.relocate = relocate
+        self.base = ida_nalt.get_imagebase()
+
+    def allsegs_moved(self, info) -> None:
+        self.base = ida_nalt.get_imagebase()
+        moves = sorted((move._from, move._from + move.size, move.to) for move in info)
+
+        def moved(address: int) -> int:
+            start, end, to = moves[bisect(moves, (address + 1,)) - 1]
+            return address - start + to if start <= address < end else address
+
+        if moves:  # none if IDA refused a move
+            self.relocate(moved)
+
+
+class Undo(ida_idp.IDP_Hooks):
+    """Follows an undone or repeated rebase, for which IDA reports no moved segments."""
+
+    def __init__(self, moves: Moves):
+        super().__init__()
+        self._moves = moves
+
+    def ev_ending_undo(self, name: str, is_undo: bool) -> int:
+        distance = ida_nalt.get_imagebase() - self._moves.base
+        if distance:
+            self._moves.base += distance
+            self._moves.relocate(lambda address: address + distance)
+        return 0
 
 
 def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:

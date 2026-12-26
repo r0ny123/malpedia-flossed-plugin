@@ -11,10 +11,11 @@ class GhidraBackend:
 
     def __init__(self, program):
         self._program = program
-        self.address_map = program.getAddressMap()
+        self.places = []
 
     def Strings(self) -> Iterator[tuple[int, str, str]]:
-        """Names each address by its key in the address map, which stays if the program is moved."""
+        """Numbers the strings. The place of each is a block and an offset, because blocks move."""
+        memory, block = self._program.getMemory(), None
         for data in DefinedStringIterator.forProgram(self._program):
             instance = StringDataInstance.getStringDataInstance(data)
             try:
@@ -24,5 +25,8 @@ class GhidraBackend:
             if text == UNREADABLE and instance.getStringRepresentation(True) == UNREADABLE:
                 continue  # a string with this text would be in quotes
             if text:
-                key = self.address_map.getKey(data.getMinAddress(), False)
-                yield int(key), str(instance.getCharsetName()), str(text)
+                address = data.getMinAddress()
+                if block is None or not block.contains(address):
+                    block = memory.getBlock(address)
+                self.places.append((block, address.subtract(block.getStart())))
+                yield len(self.places) - 1, str(instance.getCharsetName()), str(text)

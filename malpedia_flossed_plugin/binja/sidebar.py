@@ -12,6 +12,7 @@ from binaryninjaui import (
     UIAction,
     UIActionHandler,
     UIContext,
+    UIContextNotification,
     getMonospaceFont,
 )
 from PySide6.QtCore import Qt
@@ -33,6 +34,25 @@ class FlossedSidebar(SidebarWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._widget)
+        self._file = view.file
+
+    def end(self, file) -> None:
+        import shiboken6
+
+        if self._file == file:
+            shiboken6.delete(self._widget)
+            self._file = self._widget = None
+
+
+class Closing(UIContextNotification):
+    """Binary Ninja keeps the sidebars of closed files, and a lookup would go on."""
+
+    def OnAfterCloseFile(self, context, file, frame) -> None:
+        if any(window.getTabForFile(file) for window in UIContext.allContexts()):
+            return
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, FlossedSidebar):
+                widget.end(file.getMetadata())
 
 
 class FlossedSidebarType(SidebarWidgetType):
@@ -72,7 +92,11 @@ def _open_settings(context=None) -> None:
                 widget.setSearchFilter(GROUP)
 
 
+closing = Closing()
+
+
 def register() -> None:
+    UIContext.registerNotification(closing)
     Sidebar.addSidebarWidgetType(FlossedSidebarType())
     for name, handler in (("Show Panel", _show_panel), ("Settings...", _open_settings)):
         action = f"{TITLE}\\{name}"

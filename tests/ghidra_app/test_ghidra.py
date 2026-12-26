@@ -31,7 +31,7 @@ def tool():
 
 
 @pytest.fixture
-def program(tool):
+def program(tool, request):
     from ghidra.program.database import ProgramDB
     from ghidra.program.model.data import TerminatedStringDataType, TerminatedUnicodeDataType
     from ghidra.program.model.lang import LanguageID
@@ -40,7 +40,7 @@ def program(tool):
     from java.lang import Object
 
     language = DefaultLanguageService.getLanguageService().getLanguage(
-        LanguageID("x86:LE:64:default")
+        LanguageID(getattr(request, "param", "x86:LE:64:default"))
     )
     owner = Object()
     program = ProgramDB("test", language, language.getDefaultCompilerSpec(), owner)
@@ -73,8 +73,9 @@ def dialog(tool, program):
     dialog.close()
 
 
-def key(program, offset=0):
-    return int(program.getAddressMap().getKey(program.getMinAddress().add(offset), False))
+def places(program, count=1):
+    block = program.getMemory().getBlock(program.getMinAddress())
+    return [(block, offset) for offset in range(count)]
 
 
 def cells(dialog, count):
@@ -178,10 +179,15 @@ def test_a_program_closed_while_the_table_is_built(program, dialog, monkeypatch)
             on_swing.append(SwingUtilities.isEventDispatchThread()) or set_up(*arguments)
         ),
     )
-    row = Row(key(program), "ASCII", "text", True, None, 100.0, 0)
-    table.show(dialog, [row], program.getAddressMap(), lambda: True)
+    row = Row(0, "ASCII", "text", True, None, 100.0, 0)
+
+    def is_cancelled():
+        on_swing.append(SwingUtilities.isEventDispatchThread())
+        return True
+
+    table.show(dialog, [row], places(program), is_cancelled)
     assert not dialog.isShowing()
-    assert on_swing == [True]
+    assert on_swing == [True, True]
 
 
 def test_a_cut_off_cell_shows_its_text_on_hovering(program, dialog):
@@ -192,8 +198,8 @@ def test_a_cut_off_cell_shows_its_text_on_hovering(program, dialog):
     from malpedia_flossed_plugin.ghidra.table import show
 
     text = "4d5a" * 100
-    row = Row(key(program), "ASCII", text, True, None, 100.0, 0)
-    show(dialog, [row], program.getAddressMap(), lambda: False)
+    row = Row(0, "ASCII", text, True, None, 100.0, 0)
+    show(dialog, [row], places(program), lambda: False)
     cells(dialog, 1)
     table = dialog.getTable()
     shown = []
@@ -228,11 +234,14 @@ def test_only_a_string_too_long_to_look_up_is_shortened(tool):
     row = Row(0, "ASCII", text, True, None, 100, 0)
     assert COLUMNS[0][2](row) == text
     assert COLUMNS[0][2](row._replace(text=text + "5")) == text + " …"
+    text = "text\t" * (MAX_FIELD // 5)
+    assert COLUMNS[0][2](row._replace(text=text)) == text.replace("\t", "\\t")
 
 
 @pytest.mark.parametrize("shown_first", [False, True])
 def test_locations_follow_a_moved_program(tool, program, dialog, service, monkeypatch, shown_first):
     from ghidra.program.model.data import StringDataType, StructureDataType
+    from ghidra.util.task import TaskMonitor
 
     from malpedia_flossed_plugin.core import strings
     from malpedia_flossed_plugin.ghidra.config import CATEGORY
@@ -249,6 +258,8 @@ def test_locations_follow_a_moved_program(tool, program, dialog, service, monkey
 
     def move():
         transaction = program.startTransaction("move")
+        block = program.getMemory().getBlock(base)
+        program.getMemory().moveBlock(block, base.add(0x20030), TaskMonitor.DUMMY)
         program.setImageBase(program.getImageBase().add(0x30), True)
         program.endTransaction(transaction, True)
 
@@ -267,7 +278,57 @@ def test_locations_follow_a_moved_program(tool, program, dialog, service, monkey
         move()
     model = dialog.getTable().getModel()
     addresses = {str(model.getAddress(row)) for row in range(5)}
-    assert addresses == {"00001030", "00001040", "00001050", "00001130", "00001136"}
+    assert addresses == {"00021060", "00021070", "00021080", "00021160", "00021166"}
+
+
+@pytest.mark.parametrize("program", ["x86:LE:16:Real Mode"], indirect=True)
+def test_locations_keep_the_segment_of_their_block(program):
+    from ghidra.util.task import TaskMonitor
+
+    from malpedia_flossed_plugin.ghidra.table import _items
+
+    start = program.getAddressFactory().getAddress("2023:0000")
+    transaction = program.startTransaction("move")
+    memory = program.getMemory()
+    memory.moveBlock(memory.getBlock(program.getMinAddress()), start, TaskMonitor.DUMMY)
+    program.endTransaction(transaction, True)
+    items, _ = _items(places(program, 2))
+    assert str(items[1].getAddress()) == "2023:0001"
+
+
+def test_the_first_of_equal_strings_is_shown(tool, program, dialog, service):
+    from ghidra.program.model.data import TerminatedStringDataType
+    from ghidra.util.task import TaskMonitor
+
+    from malpedia_flossed_plugin.ghidra.config import CATEGORY
+    from malpedia_flossed_plugin.ghidra.run import run
+
+    transaction = program.startTransaction("blocks")
+    memory = program.getMemory()
+    for start in (0x300000000, 0x200000000):
+        base = program.getMinAddress().getNewAddress(start)
+        memory.createInitializedBlock(f"{start:x}", base, 0x100, 0, TaskMonitor.DUMMY, False)
+        memory.setBytes(base, b"twice\0")
+        program.getListing().createData(base, TerminatedStringDataType.dataType)
+    program.endTransaction(transaction, True)
+    tool.getOptions(CATEGORY).setString("Service URL", service.url)
+    tool.getOptions(CATEGORY).setBoolean("Show duplicates", False)
+    run(script_of(tool, program, dialog))
+    shown = {row["String"]: row["Location"] for row in cells(dialog, 2)}
+    assert shown == {"FIXME": "00001000", "twice": "200000000"}
+
+
+def test_a_repeated_string_is_prepared_once(program):
+    from java.lang import String
+
+    from malpedia_flossed_plugin.core.strings import Row
+    from malpedia_flossed_plugin.ghidra.table import _column, _items
+
+    prepared = []
+    row = Row(0, "ASCII", "text", True, None, 100.0, 0)
+    _, positions = _items(places(program, 3))
+    _column("String", String, lambda row: prepared.append(row) or row.text, [row] * 3, positions)
+    assert len(prepared) == 1
 
 
 def test_the_columns_keep_their_widths_in_any_order(dialog, program):
@@ -276,8 +337,8 @@ def test_the_columns_keep_their_widths_in_any_order(dialog, program):
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import WIDTHS, _set_widths, show
 
-    row = Row(key(program), "ASCII", "text", True, None, 100.0, 0)
-    show(dialog, [row], program.getAddressMap(), lambda: False)
+    row = Row(0, "ASCII", "text", True, None, 100.0, 0)
+    show(dialog, [row], places(program), lambda: False)
     model = dialog.getTable().getColumnModel()
     columns = [model.getColumn(at) for at in range(model.getColumnCount())]
 
@@ -329,7 +390,6 @@ def test_every_column_sorts(program, dialog):
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import COLUMNS, show
 
-    first = key(program)
     count = 500
     rows = []
     for at in range(count):
@@ -337,7 +397,7 @@ def test_every_column_sorts(program, dialog):
         match = Match(families, ("winapi",) * (at % 2), (), ()) if families else None
         rows.append(
             Row(
-                first + at,
+                at,
                 ("ASCII", "UTF-16")[at % 2],
                 f"{at * 7919 % count}",
                 True,
@@ -346,7 +406,7 @@ def test_every_column_sorts(program, dialog):
                 0,
             )
         )
-    show(dialog, rows, program.getAddressMap(), lambda: False)
+    show(dialog, rows, places(program, len(rows)), lambda: False)
     expected = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
 
     def shows(name, values):
@@ -375,10 +435,9 @@ def test_a_second_column_sorts_equal_values(program, dialog):
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import show
 
-    first = key(program)
     texts = ["bbb", "a", "dddd", "cc"]
-    rows = [Row(first + at, "ASCII", text, True, None, 100.0, 0) for at, text in enumerate(texts)]
-    show(dialog, rows, program.getAddressMap(), lambda: False)
+    rows = [Row(at, "ASCII", text, True, None, 100.0, 0) for at, text in enumerate(texts)]
+    show(dialog, rows, places(program, len(rows)), lambda: False)
     table = dialog.getTable()
 
     def shown():
@@ -416,7 +475,9 @@ def test_an_unreadable_string_is_left_out(program):
     listing.createData(base.add(0x200), TerminatedUnicode32DataType.dataType)
     program.endTransaction(transaction, True)
     backend = GhidraBackend(program)
-    found = {str(backend.address_map.decodeAddress(at)): text for at, _, text in backend.Strings()}
+    texts = [text for _, _, text in backend.Strings()]
+    addresses = [str(block.getStart().add(offset)) for block, offset in backend.places]
+    found = dict(zip(addresses, texts, strict=True))
     assert found["00001100"] == "??..."
     assert "00010ff0" not in found and "00001200" not in found
 

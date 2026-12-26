@@ -1,5 +1,6 @@
 import pytest
 
+from malpedia_flossed_plugin.core import strings
 from malpedia_flossed_plugin.core.lookup import MAX_FIELD, LookupFailed, Match
 from malpedia_flossed_plugin.core.strings import (
     COMMON_COLOR,
@@ -122,6 +123,8 @@ def test_color_follows_the_family_count(families, expected):
 
 def test_printable_neutralises_control_and_bidi_characters():
     assert printable("a\r\n\u202eexe.txt 💎") == "a\\r\\n\\u202eexe.txt 💎"
+    assert printable("\n\\t") != printable("\\n\t")
+    assert printable("C:\\temp") == "C:\\temp"
 
 
 def test_a_filter_by_family_never_becomes_a_search_for_the_text():
@@ -130,6 +133,8 @@ def test_a_filter_by_family_never_becomes_a_search_for_the_text():
     literal = Row(2, "ASCII", f"family:{family}", True, None, 100.0, 0)
     assert select([member, literal], Filter(text=f"family:{family}")) == [member]
     assert select([member, literal], Filter(text=f"family:{family}", min_score=96)) == []
+    assert select([literal], Filter(text=f"family:{family}")) == [literal]
+    assert select([literal], Filter(text=f"family:{family}", exact_family=True)) == []
 
 
 def test_the_ranking_does_not_depend_on_the_order_of_the_strings():
@@ -165,3 +170,10 @@ def test_strings_with_the_same_match_share_the_work():
     assert rank_families(rows)[0] == ("one", 9048.0, 100)
     assert select(rows, Filter(duplicates=True, text="LIBRARY")) == rows
     assert names.visits < 10
+
+
+def test_a_repeated_string_is_checked_once(config, monkeypatch):
+    checked, check = [], strings.is_valid
+    monkeypatch.setattr(strings, "is_valid", lambda text: checked.append(text) or check(text))
+    assert len(strings.analyze([(at, "ASCII", "repeated") for at in range(9)], config)) == 9
+    assert checked == ["repeated"]

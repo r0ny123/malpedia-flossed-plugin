@@ -15,7 +15,7 @@ class FlossedForm(ida_kernwin.PluginForm):
         from PySide6.QtGui import QIcon
         from PySide6.QtWidgets import QVBoxLayout
 
-        from malpedia_flossed_plugin.ida.backend import IdaBackend
+        from malpedia_flossed_plugin.ida.backend import IdaBackend, Moves, Undo
         from malpedia_flossed_plugin.ida.config import config
         from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget
 
@@ -23,9 +23,21 @@ class FlossedForm(ida_kernwin.PluginForm):
         self._parent = self.FormToPyQtWidget(form)
         self._parent.setWindowIcon(QIcon(ICON))
         self._widget = FlossedWidget(IdaBackend(), config, edit_settings)
+        moves = Moves(self._widget.relocate)
+        self._hooks = moves, Undo(moves)
+        for hooks in self._hooks:
+            hooks.hook()
         layout = QVBoxLayout(self._parent)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._widget)
+
+    def OnClose(self, form) -> None:
+        import shiboken6
+
+        for hooks in self._hooks:
+            hooks.unhook()
+        # IDA would keep it with all strings
+        shiboken6.delete(self._widget)
 
 
 def edit_settings() -> None:

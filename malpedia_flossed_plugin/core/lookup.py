@@ -12,7 +12,7 @@ import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
-from functools import cache
+from functools import cache, partial
 from http.client import HTTPException
 from typing import NamedTuple
 from urllib.error import HTTPError
@@ -63,12 +63,15 @@ class Stop(threading.Event):
 
 
 class Body(NamedTuple):
-    """Takes the way to stop along to the connection."""
+    """Takes the ways to stop and to wait for a turn along to the connection."""
 
     content: bytes
     stop: Stop
+    turn: int
+    wait: Callable[[int], int]
 
     def __iter__(self) -> Iterator[bytes]:
+        self.stop.check()
         yield self.content
 
 
@@ -78,22 +81,33 @@ class Turns:
     def __init__(self):
         self._lock = threading.Lock()
         self._next = self._pause = 0.0
+        self._refusals = 0
 
-    def wait(self, stop: Stop) -> None:
-        while not self._lock.acquire(timeout=0.1):
-            stop.check()
-        try:
-            stop.check()
-            if self._next > time.monotonic():
-                while (wait := self._next - time.monotonic()) > 0:
-                    stop.check(wait)
-                self._next = time.monotonic() + self._pause
-        finally:
-            self._lock.release()
+    def wait(self, stop: Stop, turn: int | None = None) -> int:
+        """Return a turn, which lasts until the service refuses a request."""
+        wait = 0.0
+        while True:
+            stop.check(wait)
+            with self._lock:
+                if turn == self._refusals:
+                    return turn
+                now = time.monotonic()
+                if self._next > now:
+                    wait = self._next - now
+                    continue
+                if now < self._next + self._pause:
+                    self._next = now + self._pause
+                else:
+                    self._pause = 0.0
+                return self._refusals
 
-    def refused(self, pause: float) -> None:
-        self._pause = pause
-        self._next = max(self._next, time.monotonic() + pause)
+    def refused(self, pause: float, turn: int | None = None) -> None:
+        with self._lock:
+            # who waited for the turn has waited too little
+            least = self._pause + 1 if turn == self._refusals > 0 else self._pause
+            self._pause = max(least, pause)
+            self._next = time.monotonic() + self._pause
+            self._refusals += 1
 
 
 _turns: dict[str, Turns] = {}
@@ -188,29 +202,34 @@ def _query(
     try:
         with paused_gc():
             matches = {}
-            for string, entry in zip(batch, json.loads(content)["data"], strict=True):
+            answer = json.loads(content)
+            if answer.get("status", "successful") != "successful":
+                raise ValueError("no success")
+            for string, entry in zip(batch, answer["data"], strict=True):
                 if entry["string"] != string:
                     raise ValueError("an answer to another string")
                 if entry["matched"] is True:
                     matches[string] = _match(entry)
-                elif entry["matched"] is not False:
-                    raise TypeError("matched is no boolean")
+                elif entry["matched"] is not False or entry.get("families"):
+                    raise ValueError("neither a match nor none")
             return matches
-    except (ValueError, KeyError, TypeError, RecursionError) as error:
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError) as error:
         raise LookupFailed(f"{url} did not answer like a malpedia-flossed service.") from error
 
 
 def _post(body: bytes, url: str, timeout: float, stop: Stop) -> bytes:
     turns = _turns.setdefault(url, Turns())
     for attempt in range(ATTEMPTS + 1):
-        turns.wait(stop)
+        turn = turns.wait(stop)
         try:
-            return _send(Body(body, stop), url, timeout)
+            return _send(Body(body, stop, turn, partial(turns.wait, stop)), url, timeout)
         except HTTPError as error:
-            if attempt == ATTEMPTS or not _is_short_limit(error):
+            if not _is_short_limit(error):
                 raise
             # services that count whole seconds may ask for a little less than they need
-            turns.refused(1.2 * _retry_after(error) + attempt)
+            turns.refused(1.2 * _retry_after(error), turn)
+            if attempt == ATTEMPTS:
+                raise
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -228,7 +247,12 @@ class _StopOnceConnected:
 
             def connect_and_check():
                 connect()
-                request.data.stop.check()
+                turn = request.data.turn
+                # the service may have closed a connection that waited for the next turn
+                while (now := request.data.wait(turn)) != turn:
+                    turn = now
+                    connection.sock.close()
+                    connect()
 
             connection.connect = connect_and_check
             return connection
@@ -298,7 +322,7 @@ def _retry_after(error: HTTPError) -> float | None:
     try:
         wait = float(value) if value.isdigit() else _seconds_until(value)
         return max(0.0, wait)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
 
 
@@ -318,7 +342,8 @@ def _explain(error: HTTPError) -> str:
 
 def _match(entry: dict) -> Match:
     match = Match(*(_names(entry.get(key)) for key in Match._fields))
-    if entry.get("family_count", len(match.families)) != len(match.families):
+    count = entry.get("family_count", len(match.families))
+    if type(count) is not int or not count == len(match.families) == len(set(match.families)):
         raise ValueError("another number of families than announced")
     return match
 

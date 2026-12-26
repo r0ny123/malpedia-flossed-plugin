@@ -2,8 +2,8 @@ import time
 
 from docking.widgets.table import TableSortState
 from ghidra.app.tablechooser import AddressableRowObject, ColumnDisplay, TableChooserDialog
-from ghidra.program.database.map import AddressMap
 from ghidra.program.model.address import Address
+from ghidra.program.model.mem import MemoryBlock
 from java.lang import Boolean, Class, Comparable, Double, Integer, Long, Object, String, Void
 from java.lang.invoke import MethodHandleProxies, MethodHandles, MethodType
 from java.lang.reflect import InvocationHandler, Method, Proxy
@@ -13,7 +13,7 @@ from javax.swing import SwingUtilities, ToolTipManager
 from jpype import JArray, JDouble, JImplements, JInt, JLong, JOverride
 
 from ..core.lookup import MAX_FIELD
-from ..core.strings import Row, preview
+from ..core.strings import Row, printable
 
 signature = MethodType.methodType
 LOOKUP = MethodHandles.publicLookup()
@@ -39,7 +39,13 @@ def _column(name: str, kind, value, rows: list[Row], positions):
 
     That would take 100 times longer, and a class for it would have to be written in Java.
     """
-    values = [value(row) for row in rows]
+    if name == "String":
+        # escaping takes long, so equal texts share it
+        texts = {row.text: row for row in rows}
+        texts = {text: value(row) for text, row in texts.items()}
+        values = [texts[row.text] for row in rows]
+    else:
+        values = [value(row) for row in rows]
     order = {value: rank for rank, value in enumerate(sorted(set(values)))}
     ranks = [order[value] for value in values]
     if kind is String:
@@ -96,23 +102,30 @@ def _proxies(handler, *interfaces):
     return lambda: Proxy.newProxyInstance(loader, kinds, handler)
 
 
-def _items(keys: list[int], address_map) -> tuple[list, IdentityHashMap]:
+def _items(places: list[tuple[MemoryBlock, int]]) -> tuple[list, IdentityHashMap]:
     """Return the rows for Ghidra, all Java, and the position of each.
 
-    They look up their address every time, because the program may be moved.
+    They look up their address every time, because the block may be moved.
 
     Ghidra compares the rows themselves where the sorted columns are equal. They keep the order
     of the addresses if the highest comes first.
     """
-    positions = IdentityHashMap(2 * len(keys))
+    positions = IdentityHashMap(2 * len(places))
     position = _position(positions)
     number = position.asType(signature(Integer.TYPE, OBJECT))
     same = LOOKUP.findStatic(Objects.class_, "equals", signature(Boolean.TYPE, OBJECT, OBJECT))
     compare = MethodHandles.filterArguments(COMPARE, 0, number, number)
     swapped = JArray(JInt)([1, 0])
-    decode = signature(Address.class_, Long.TYPE)
-    decode = LOOKUP.findVirtual(AddressMap.class_, "decodeAddress", decode).bindTo(address_map)
-    address = MethodHandles.filterReturnValue(_element(JArray(JLong)(keys), positions), decode)
+    blocks, offsets = zip(*places, strict=True) if places else ((), ())
+    start = LOOKUP.findVirtual(MemoryBlock.class_, "getStart", signature(Address.class_))
+    start = MethodHandles.filterReturnValue(_element(JArray(MemoryBlock)(blocks), positions), start)
+    offset = _element(JArray(JLong)(offsets), positions)
+    add = LOOKUP.findVirtual(Address.class_, "add", signature(Address.class_, Long.TYPE))
+    address = MethodHandles.permuteArguments(
+        MethodHandles.filterArguments(add, 0, start, offset),
+        signature(Address.class_, OBJECT),
+        JArray(JInt)([0, 0]),
+    )
     handler = MethodHandles.empty(INVOKE)
     for owner, name, answer in (
         (Object, "hashCode", number),
@@ -127,14 +140,19 @@ def _items(keys: list[int], address_map) -> tuple[list, IdentityHashMap]:
         parameters = [OBJECT] * (answer.type().parameterCount() - 1)
         handler = _answer(owner.class_.getMethod(name, *parameters), answer, handler)
     make = _proxies(handler, AddressableRowObject, Comparable)
-    items = [make() for _ in keys]
+    items = [make() for _ in places]
     for at, item in enumerate(items):
         positions.put(item, Integer(at))
     return items, positions
 
 
+def _text(row: Row) -> str:
+    text = printable(row.text[:MAX_FIELD])
+    return text if len(row.text) <= MAX_FIELD else text + " …"
+
+
 COLUMNS = (
-    ("String", String, lambda row: preview(row.text, MAX_FIELD)),
+    ("String", String, _text),
     ("Families", Integer, lambda row: row.family_count),
     ("Score", Double, lambda row: row.score),
     ("Tags", String, lambda row: ", ".join(sorted(row.match.tags)) if row.match else ""),
@@ -156,19 +174,18 @@ WIDTHS = {
 }
 
 
-def show(dialog, rows: list[Row], address_map, is_cancelled) -> None:
+def show(dialog, rows: list[Row], places: list, is_cancelled) -> None:
     rows = sorted(rows, key=lambda row: (row.score, len(row.text)), reverse=True)
-    items, positions = _items([row.address for row in rows], address_map)
+    items, positions = _items([places[row.address] for row in rows])
     columns = [_column(*column, rows, positions) for column in COLUMNS]
     SwingUtilities.invokeAndWait(lambda: _set_up(dialog, columns))
     _add_all(dialog, items)
-    if is_cancelled():  # also if the program was closed
-        dialog.close()
-        return
-    dialog.show()
+    # also cancelled if the program was closed; nothing can come between on Swing's thread
+    SwingUtilities.invokeAndWait(lambda: dialog.close() if is_cancelled() else dialog.show())
     # Ghidra restores the columns 250 ms after opening: evenly, until the user has resized one
     time.sleep(0.5)
-    SwingUtilities.invokeLater(lambda: _set_widths(dialog.getTable().getColumnModel()))
+    if dialog.isShowing():
+        SwingUtilities.invokeLater(lambda: _set_widths(dialog.getTable().getColumnModel()))
 
 
 def _set_up(dialog, columns: list) -> None:

@@ -48,11 +48,16 @@ class BinjaBackend:
             places = (
                 [string.location] if string.location else view.get_derived_string_code_refs(string)
             )
-            for address in {place.address for place in places}:
-                yield address, "derived", str(string.value)
+            text, seen = str(string.value), set()
+            for place in places:
+                if is_cancelled():
+                    return
+                if place.address not in seen:
+                    seen.add(place.address)
+                    yield place.address, "derived", text
 
     def jump_to(self, address: int) -> None:
         view = self._view
-        if not view.navigate(view.view, address):
-            # the graph shows code only
+        # the graph shows code only, and the types view claims to have moved
+        if view.view.startswith("Types:") or not view.navigate(view.view, address):
             view.navigate(f"Linear:{view.view_type}", address)
