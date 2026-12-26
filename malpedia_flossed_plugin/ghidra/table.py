@@ -13,7 +13,7 @@ from javax.swing import SwingUtilities, ToolTipManager
 from jpype import JArray, JDouble, JImplements, JInt, JLong, JOverride
 
 from ..core.lookup import MAX_FIELD
-from ..core.strings import Row, printable
+from ..core.strings import Row, preview, printable
 
 signature = MethodType.methodType
 LOOKUP = MethodHandles.publicLookup()
@@ -146,6 +146,10 @@ def _items(places: list[tuple[MemoryBlock, int]]) -> tuple[list, IdentityHashMap
     return items, positions
 
 
+def _names(names: tuple[str, ...]) -> str:
+    return preview(", ".join(sorted(names)), MAX_FIELD)
+
+
 def _text(row: Row) -> str:
     text = printable(row.text[:MAX_FIELD])
     return text if len(row.text) <= MAX_FIELD else text + " …"
@@ -155,12 +159,8 @@ COLUMNS = (
     ("String", String, _text),
     ("Families", Integer, lambda row: row.family_count),
     ("Score", Double, lambda row: row.score),
-    ("Tags", String, lambda row: ", ".join(sorted(row.match.tags)) if row.match else ""),
-    (
-        "Family names",
-        String,
-        lambda row: ", ".join(sorted(row.match.families)) if row.match else "",
-    ),
+    ("Tags", String, lambda row: _names(row.match.tags) if row.match else ""),
+    ("Family names", String, lambda row: _names(row.match.families) if row.match else ""),
     ("Type", String, lambda row: row.type),
 )
 WIDTHS = {

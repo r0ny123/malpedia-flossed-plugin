@@ -39,7 +39,6 @@ def release(tmp_path):
     folder = tmp_path / "malpedia_flossed_plugin" / "ida"
     folder.mkdir(parents=True)
     (folder / "ida-plugin.json").write_text('{"plugin": {"version": "1.2.3"}}')
-    (folder / "config.py").write_text('import json\n\nVERSION = "1.2.3"\n')
     (tmp_path / "CHANGELOG.md").write_text(
         "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2027-01-01\n\n### Added\n\n- New\n\n"
         "## [1.2.2] - 2026-12-31\n\n- Old\n\n[1.2.3]: https://example.com\n"
@@ -62,7 +61,6 @@ def test_release_needs_a_valid_tag(release, tag):
     ("name", "old", "new"),
     [
         ("malpedia_flossed_plugin/ida/ida-plugin.json", "1.2.3", "1.2.4"),
-        ("malpedia_flossed_plugin/ida/config.py", "1.2.3", "1.2.4"),
         ("CHANGELOG.md", "[1.2.3] -", "[1.2.4] -"),
         ("CHANGELOG.md", "### Added\n\n- New\n", ""),
     ],

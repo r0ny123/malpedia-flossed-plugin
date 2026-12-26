@@ -85,7 +85,8 @@ class FlossedConfig:
     @property
     def uses_public_service(self) -> bool:
         try:
-            return urlsplit(self.service_url).hostname == urlsplit(PUBLIC_SERVICE).hostname
+            hostname = urlsplit(self.service_url).hostname or ""
+            return hostname.rstrip(".") == urlsplit(PUBLIC_SERVICE).hostname
         except ValueError:
             return False
 

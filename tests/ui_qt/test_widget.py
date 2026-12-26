@@ -11,12 +11,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 import shiboken6  # noqa: E402
-from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QModelIndex, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeyEvent, QKeySequence, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from malpedia_flossed_plugin.core import lookup  # noqa: E402
 from malpedia_flossed_plugin.core.config import FlossedConfig  # noqa: E402
+from malpedia_flossed_plugin.core.lookup import Match  # noqa: E402
+from malpedia_flossed_plugin.core.strings import rank_families  # noqa: E402
 from malpedia_flossed_plugin.ui_qt import widget as panel  # noqa: E402
 from malpedia_flossed_plugin.ui_qt.widget import FlossedWidget  # noqa: E402
 
@@ -64,6 +66,7 @@ def cell(widget, row, column):
 
 
 def test_analysis_fills_the_views(widget):
+    assert widget._model.data(QModelIndex()) is None
     assert [cell(widget, row, 0) for row in range(widget._model.rowCount())] == ["0x2000", "0x1000"]
     assert widget._status.text() == "2 shown, 2 known, 3 strings in total"
     assert widget._families.topLevelItemCount() > 1
@@ -167,6 +170,7 @@ def test_the_public_service_is_only_used_after_the_notice(application, monkeypat
     buttons = QtWidgets.QMessageBox.StandardButton
     answers = [buttons.Cancel, buttons.Ok]
     monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda box: answers.pop(0))
+    monkeypatch.setattr(lookup, "_send", lambda *arguments: pytest.fail("sent"))
     widget = FlossedWidget(Backend(), FlossedConfig(), lambda: None)
     widget.analyze()
     assert widget._analyze.isEnabled()
@@ -273,11 +277,11 @@ def test_a_long_string_does_not_block(widget):
 
 
 def test_the_details_show_the_start_of_a_long_string(widget):
-    text = "4d5a" * 10_000
+    text = "4d5a" * 20_000
     widget._model.set_rows([widget._model.rows[0]._replace(text=text)])
     widget._table.selectRow(0)
     shown = widget._details.toPlainText().splitlines()[0]
-    assert shown == text[:20_000] + " …"
+    assert shown == text[:40_000] + " …"
 
 
 @pytest.mark.parametrize("stage", ["strings", "thread"])
@@ -571,6 +575,22 @@ def test_a_clicked_family_stays_one_after_the_next_lookup(widget, monkeypatch):
     assert widget._model.rowCount() == 0
     widget._search.setText(text[:-1])
     wait_until(lambda: widget._model.rowCount() == 1)
+
+
+def test_names_from_the_service_cannot_disguise_or_block(widget):
+    name, long = "win.\u202eevil\nforged", "x" * 200_000
+    row = widget._rows[0]
+    row = row._replace(match=Match((name, long), (name, long), (name, long), (name, long)))
+    widget._show_results(([row], rank_families([row])))
+    widget._table.selectRow(0)
+    shown = [widget._families.topLevelItem(at).text(0) for at in range(2)]
+    shown += [cell(widget, 0, 4), widget._details.toPlainText().replace("\n", "")]
+    for text in shown:
+        assert "\u202e" not in text and "\n" not in text and len(text) < 200_000
+    assert r"win.\u202eevil\nforged" in shown[2]
+    item = widget._families.findItems("evil", Qt.MatchFlag.MatchContains)[0]
+    widget._families.itemClicked.emit(item, 0)
+    assert widget._search.text().startswith("family:win.\u202eevil")
 
 
 def test_the_rows_follow_moved_strings(widget, monkeypatch):

@@ -12,7 +12,7 @@ from .config import FlossedConfig
 from .lookup import MAX_FIELD, Match, Stop, look_up, paused_gc
 
 TRASH_LIMIT = 40
-MAX_SHOWN = 20_000
+MAX_SHOWN = 40_000
 FAMILY = "family:"
 UNKNOWN_SCORE = 100.0
 INVALID_COLOR = (0x99, 0x99, 0x99)

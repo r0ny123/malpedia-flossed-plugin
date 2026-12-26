@@ -36,6 +36,8 @@ def test_values_are_converted():
     assert not config(service_url="http://127.0.0.1:8000/api/query").uses_public_service
     assert not config(service_url="http://[::1/api/query").uses_public_service
     assert config(service_url="https://STRINGS.malpedia.io/api/query/").uses_public_service
+    assert config(service_url="https://strings.malpedia.io./api/query").uses_public_service
+    assert not config(service_url="localhost").uses_public_service
 
 
 def test_ida_manifest_declares_the_same_settings():
@@ -44,14 +46,6 @@ def test_ida_manifest_declares_the_same_settings():
         for entry in MANIFEST["settings"]
     ]
     assert declared == [tuple(setting) for setting in SETTINGS]
-
-
-def test_ida_versions_agree():
-    source = (IDA / "config.py").read_text(encoding="utf-8")
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    released = re.findall(r"^## \[(\d[^\]]*)\]", changelog, re.MULTILINE)
-    assert re.search(r'^VERSION = "(.+)"$', source, re.MULTILINE)[1] == MANIFEST["version"]
-    assert released[:1] in ([], [MANIFEST["version"]])
 
 
 def test_binary_ninja_plugin_needs_no_packages():

@@ -1,11 +1,13 @@
 """Runs the script in a real Ghidra, if GHIDRA_INSTALL_DIR names one. Needs a display."""
 
+import json
 import os
 import runpy
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -115,8 +117,11 @@ def test_script(tool, program, dialog, service):
     options = tool.getOptions(CATEGORY)
     options.setString("Service URL", service.url)
     options.setBoolean("Show duplicates", True)
+    match = {"string": "FIXME", "matched": True, "families": ["a\u202e", "win.zeus"]}
+    service.failures = [(200, {}, json.dumps({"data": [match]}).encode())]
     run(script)
     assert script.ended == [True]
+    assert "a\\u202e (3 strings)" in script.printed[-1]
     assert script.printed[-1].startswith("3 shown, 3 known, 3 strings in total\n")
     rows = cells(dialog, 3)
     assert [row["String"] for row in rows] == ["FIXME"] * 3
@@ -151,6 +156,7 @@ def test_a_cancel_while_ranking_shows_nothing(tool, program, service, monkeypatc
 
 
 def test_a_failure_is_shown_with_a_title(tool, program, service, monkeypatch):
+    from malpedia_flossed_plugin.core.lookup import LookupFailed
     from malpedia_flossed_plugin.ghidra import run
     from malpedia_flossed_plugin.ghidra.config import CATEGORY
 
@@ -162,6 +168,9 @@ def test_a_failure_is_shown_with_a_title(tool, program, service, monkeypatch):
     run.run(script_of(tool, None, None))
     assert [title for _, _, title, _ in shown] == [run.TITLE] * 2
     assert "HTTP 500" in shown[0][3]
+    monkeypatch.setattr(run, "analyze", Mock(side_effect=LookupFailed("\u202e" * 1000)))
+    run.run(script_of(tool, program, None))
+    assert "\u202e" not in shown[2][3] and len(shown[2][3]) < 600
 
 
 def test_a_program_closed_while_the_table_is_built(program, dialog, monkeypatch):
@@ -226,7 +235,7 @@ def test_a_lookup_keeps_its_settings(tool):
 
 
 def test_only_a_string_too_long_to_look_up_is_shortened(tool):
-    from malpedia_flossed_plugin.core.lookup import MAX_FIELD
+    from malpedia_flossed_plugin.core.lookup import MAX_FIELD, Match
     from malpedia_flossed_plugin.core.strings import Row
     from malpedia_flossed_plugin.ghidra.table import COLUMNS
 
@@ -236,6 +245,10 @@ def test_only_a_string_too_long_to_look_up_is_shortened(tool):
     assert COLUMNS[0][2](row._replace(text=text + "5")) == text + " …"
     text = "text\t" * (MAX_FIELD // 5)
     assert COLUMNS[0][2](row._replace(text=text)) == text.replace("\t", "\\t")
+    names = ("\u202ea", "a" * MAX_FIELD)
+    row = row._replace(match=Match(names, names, (), ()))
+    for column in COLUMNS[3:5]:
+        assert column[2](row).endswith("a …") and "\u202e" not in column[2](row)
 
 
 @pytest.mark.parametrize("shown_first", [False, True])

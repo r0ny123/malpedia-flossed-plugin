@@ -2,7 +2,7 @@ from ghidra.util import Msg
 
 from ..core.config import PRIVACY_NOTICE
 from ..core.lookup import LookupFailed
-from ..core.strings import analyze, rank_families, select
+from ..core.strings import analyze, preview, rank_families, select
 from .backend import GhidraBackend
 from .config import load
 from .table import show
@@ -28,14 +28,16 @@ def run(script) -> None:
         rows = analyze(backend.Strings(), config, is_cancelled)
     except LookupFailed as error:
         if not is_cancelled():
-            Msg.showWarn(None, None, TITLE, str(error))
+            Msg.showWarn(None, None, TITLE, preview(str(error), 500))
         return
     ranking = rank_families(rows)
     shown = select(rows, options)
     known = sum(row.match is not None for row in rows)
     lines = [f"{len(shown)} shown, {known} known, {len(rows)} strings in total"]
     for entry in ranking[:20]:
-        lines.append(f"{entry.score:>11.2f}  {entry.family} ({entry.strings} strings)")
+        lines.append(
+            f"{entry.score:>11.2f}  {preview(entry.family, 1000)} ({entry.strings} strings)"
+        )
     if is_cancelled():
         return
     script.println("\n".join(lines))

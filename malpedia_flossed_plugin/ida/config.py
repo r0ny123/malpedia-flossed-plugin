@@ -4,7 +4,6 @@ import ida_settings
 
 from ..core.config import FlossedConfig
 
-VERSION = "1.0.0"
 PLUGIN_NAME = "malpedia-flossed"
 
 

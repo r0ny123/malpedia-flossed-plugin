@@ -152,27 +152,18 @@ def test_a_rate_limit_may_name_a_date(service):
 
 
 def test_a_rate_limit_does_not_hold_up_another_service(service, monkeypatch):
-    waiting, release = threading.Event(), threading.Event()
-    send = lookup._send
+    refused = threading.Event()
 
-    def held(body, url, timeout):
-        if url == "http://busy":
-            if not waiting.is_set():
-                waiting.set()
-                raise HTTPError(url, 429, "", {"Retry-After": "0"}, None)
-            release.wait(5)
-        return send(body, service.url, timeout)
+    def refuse(body, url, timeout):
+        refused.set()
+        raise HTTPError(url, 429, "", {"Retry-After": "9"}, None)
 
-    monkeypatch.setattr(lookup, "_send", held)
-    busy = threading.Thread(target=look_up, args=(["FIXME"], "http://busy", 5))
-    busy.start()
-    waiting.wait(5)
-    service.failures = [(429, {"Retry-After": "0"}, b"")]
+    with monkeypatch.context() as patch, pytest.raises(LookupFailed, match="Cancelled"):
+        patch.setattr(lookup, "_send", refuse)
+        look_up(["FIXME"], "http://busy", 5, refused.is_set)
     start = time.monotonic()
     assert set(look_up(["FIXME"], service.url, 5)) == {"FIXME"}
     assert time.monotonic() - start < 2
-    release.set()
-    busy.join(5)
 
 
 @pytest.mark.parametrize(
@@ -377,19 +368,18 @@ def test_a_cancel_keeps_the_strings_back(service, monkeypatch, step, sent_before
     monkeypatch.setattr(
         HTTPConnection, "send", lambda *arguments: send(*arguments) or sent.append(arguments)
     )
-    original = getattr(HTTPConnection, step)
+    original, threads = getattr(HTTPConnection, step), []
 
     def slow(*arguments):
+        threads.append(threading.current_thread())
         original(*arguments)
         cancelled.set()
         time.sleep(0.2)
 
     monkeypatch.setattr(HTTPConnection, step, slow)
-    before = set(threading.enumerate())
     with pytest.raises(LookupFailed, match="Cancelled"):
         look_up(["FIXME"], service.url, 5, cancelled.is_set)
-    for thread in set(threading.enumerate()) - before:
-        thread.join(1)
+    threads[0].join(1)
     assert len(sent) == sent_before
 
 
@@ -436,7 +426,7 @@ def test_a_stuck_request_does_not_hold_up_the_next_lookup(service, monkeypatch, 
     first.join(5)
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+@pytest.mark.parametrize("host", ["localhost", "localhost.", "127.0.0.2", "[::1]"])
 def test_a_service_on_this_machine_needs_no_proxy(service, monkeypatch, host):
     monkeypatch.setenv("http_proxy", service.url)
     monkeypatch.delenv("NO_PROXY", raising=False)

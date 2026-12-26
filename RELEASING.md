@@ -10,7 +10,7 @@ same everywhere; this file states what is specific to this repository.
 
 | Plugin | Version in | Release | Released by |
 | :--- | :--- | :--- | :--- |
-| IDA | `malpedia_flossed_plugin/ida/ida-plugin.json` and `ida/config.py` | tag `ida-vX.Y.Z`, never the latest release | pushing the tag |
+| IDA | `malpedia_flossed_plugin/ida/ida-plugin.json` | tag `ida-vX.Y.Z`, never the latest release | pushing the tag |
 | Binary Ninja | `plugin.json` | tag `X.Y.Z`, always the latest release | running the workflow |
 | Ghidra | none yet | none yet | |
 

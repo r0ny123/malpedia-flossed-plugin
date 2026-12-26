@@ -1,3 +1,5 @@
+import csv
+
 import pytest
 
 from malpedia_flossed_plugin.core import strings
@@ -41,9 +43,9 @@ def match(families):
 
 
 def test_only_valid_strings_are_sent_once(rows, service):
-    assert len(service.requests) == 1
-    assert service.requests[0].count("FIXME") == 1
-    assert "code" not in service.requests[0]
+    (request,) = service.requests
+    sent = {text for _, _, text in STRINGS if text.isascii() and text}
+    assert sorted(next(csv.reader([request]))) == sorted(sent)
 
 
 def test_a_string_over_the_limit_of_the_service_is_not_sent(config, service):

@@ -4,6 +4,7 @@ import gc
 import gzip
 import json
 import os
+import re
 import ssl
 import sys
 import threading
@@ -272,7 +273,8 @@ class _NoLocalProxy(ProxyHandler):
     """Strings for a service on this machine must not leave it."""
 
     def proxy_open(self, request, proxy, scheme):
-        if urlsplit(request.full_url).hostname in ("localhost", "127.0.0.1", "::1"):
+        hostname = urlsplit(request.full_url).hostname or ""
+        if re.fullmatch(r"(localhost|127\.[\d.]+|::1)\.?", hostname):
             return None
         return super().proxy_open(request, proxy, scheme)
 

@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = "malpedia_flossed_plugin/ida/config.py"
 MANIFEST = "malpedia_flossed_plugin/ida/ida-plugin.json"
 
 
@@ -17,8 +16,6 @@ def check(tag: str, root: Path = ROOT) -> tuple[str, str]:
     version = tag.removeprefix("ida-v")
     if json.loads((root / MANIFEST).read_text("utf-8"))["plugin"]["version"] != version:
         sys.exit(f"{MANIFEST} has another version than {tag}")
-    if f'\nVERSION = "{version}"\n' not in (root / CONFIG).read_text("utf-8"):
-        sys.exit(f"{CONFIG} has another version than {tag}")
     for section in (root / "CHANGELOG.md").read_text("utf-8").split("\n## ")[1:]:
         heading, _, notes = section.partition("\n")
         if re.fullmatch(rf"\[{re.escape(version)}\] - \d{{4}}-\d\d-\d\d", heading.strip()):

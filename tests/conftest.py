@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from malpedia_flossed_plugin.core import lookup
 from malpedia_flossed_plugin.core.config import FlossedConfig
 
 ROOT = Path(__file__).parents[1]
@@ -50,6 +51,8 @@ class Service(BaseHTTPRequestHandler):
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    # an earlier service, on the same port by chance, may have set a rate limit
+    monkeypatch.setattr(lookup, "_turns", {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
     server.requests, server.failures, server.max_body = [], [], 10 * 1024 * 1024
     server.url = f"http://127.0.0.1:{server.server_port}/api/query"

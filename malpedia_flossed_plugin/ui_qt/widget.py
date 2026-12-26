@@ -127,7 +127,7 @@ class StringModel(QAbstractTableModel):
         (
             "Tags",
             lambda row: sorted(row.match.tags) if row.match else [],
-            lambda row: ", ".join(sorted(row.match.tags)) if row.match else "",
+            lambda row: preview(", ".join(sorted(row.match.tags)), 1000) if row.match else "",
         ),
         ("Type", attrgetter("type"), attrgetter("type")),
         ("Trash score", attrgetter("trash_score"), lambda row: str(row.trash_score)),
@@ -164,6 +164,8 @@ class StringModel(QAbstractTableModel):
             return self.COLUMNS[section][0]
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
         row, column = self.rows[index.row()], index.column()
         if role == Qt.ItemDataRole.DisplayRole:
             return self.COLUMNS[column][2](row)
@@ -323,7 +325,7 @@ class FlossedWidget(QWidget):
         self._refresh_timer.start()
 
     def _choose_family(self, item: QTreeWidgetItem) -> None:
-        self._search.setText(FAMILY + item.text(0))
+        self._search.setText(FAMILY + item.data(0, Qt.ItemDataRole.UserRole))
         self._exact_family = True
         self._refresh_timer.start()
 
@@ -432,7 +434,9 @@ class FlossedWidget(QWidget):
         self._known = sum(row.match is not None for row in self._rows)
         self._families.clear()
         for entry in ranking[:MAX_RANKED]:
-            item = QTreeWidgetItem([entry.family, f"{entry.score:.0f}", str(entry.strings)])
+            shown = preview(entry.family, 1000)
+            item = QTreeWidgetItem([shown, f"{entry.score:.0f}", str(entry.strings)])
+            item.setData(0, Qt.ItemDataRole.UserRole, entry.family)
             for column in (1, 2):
                 item.setTextAlignment(column, Qt.AlignmentFlag.AlignRight)
             self._families.addTopLevelItem(item)
@@ -503,7 +507,7 @@ class FlossedWidget(QWidget):
         if row is None:
             self._details.clear()
             return
-        lines = [preview(row.text), ""]
+        lines = [row.text, ""]
         if not row.text.isprintable():
             lines.append("Control and invisible characters are shown like \\n, a backslash as \\\\")
         if row.match:
@@ -514,4 +518,4 @@ class FlossedWidget(QWidget):
             ]
         else:
             lines.append("Not in the collection" if row.valid else "Too long or not plain ASCII")
-        self._details.setPlainText("\n".join(lines))
+        self._details.setPlainText("\n".join(map(preview, lines)))
