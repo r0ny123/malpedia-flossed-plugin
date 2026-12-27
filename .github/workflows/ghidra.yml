@@ -11,8 +11,6 @@ on:
       - "tests/conftest.py"
       - "tests/ghidra_app/**"
   workflow_dispatch:
-  push:
-    branches: [probe-platforms]
 
 permissions:
   contents: read
