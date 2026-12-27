@@ -25,7 +25,6 @@ jobs:
       - run: |
           ls -l "${pythonLocation}/lib/" | grep libpython || true
           mkdir d; echo hi > d/f; hdiutil create -quiet -srcfolder d -format UDBZ x.dmg; mv x.dmg binja; mkdir m; hdiutil attach -quiet -nobrowse -mountpoint m binja; ls m
-          echo "$(shasum -a 256 binja | cut -d' ' -f1)  binja" | sha256sum --check
       - run: pip install PySide6==6.12.1
       - run: |
           cat > t.py <<'X'
