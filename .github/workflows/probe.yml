@@ -1,0 +1,35 @@
+name: Probe
+on:
+  push:
+    branches: [probe-platforms]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: |
+          echo "loc ${pythonLocation}"; ls -la "${pythonLocation}" | head -40; ls -la "${pythonLocation}/lib" | head; uname -a; ls -la "${pythonLocation}"/Python* || true
+          ls -la /Library/Frameworks/Python.framework/Versions || true
+          which gcc cc 7z unzip base64 sha256sum openssl hdiutil || true
+          printf 'const char *first = "FIXME";\nconst unsigned short *second = u"PRAGMA foreign_keys=OFF;";\nint main(void) { return first[0] + second[0]; }\n' | gcc -x c - -o "${RUNNER_TEMP}/program.exe"
+          ls -l "${RUNNER_TEMP}"; file "${RUNNER_TEMP}/program.exe"
+          python -c "import os;os.symlink(os.getcwd(),os.path.join(os.environ['RUNNER_TEMP'],'l'),target_is_directory=True);print(os.listdir(os.path.join(os.environ['RUNNER_TEMP'],'l'))[:3])"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest tests/ui_qt
+        env:
+          QT_QPA_PLATFORM: ${{ runner.os == 'macOS' && 'cocoa' || 'windows' }}
