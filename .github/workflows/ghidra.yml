@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         ghidra:
           - version: "12.0"
             date: "20251205"
@@ -72,4 +72,4 @@ jobs:
       - run: pip install "$(grep '^pytest==' requirements-dev.txt)"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
-      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m pytest tests/ghidra_app
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python tests/ghidra_app

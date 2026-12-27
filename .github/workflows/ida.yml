@@ -27,16 +27,35 @@ concurrency:
 
 jobs:
   ida:
-    name: IDA ${{ matrix.version }}
+    name: IDA ${{ matrix.version }} (${{ matrix.os }})
     if: github.ref == 'refs/heads/main' && !github.event.repository.fork
     environment: ida
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        version: ["9.2", "9.5"]
+        include:
+          - version: "9.2"
+            os: ubuntu-latest
+            build: x64linux
+            python: lib/libpython3.13.so.1.0
+          - version: "9.5"
+            os: ubuntu-latest
+            build: x64linux
+            python: lib/libpython3.13.so.1.0
+          - version: "9.5"
+            os: macos-latest
+            build: armmac
+            python: lib/libpython3.13.dylib
+          - version: "9.5"
+            os: windows-latest
+            build: x64win
+            python: python3.dll
+    defaults:
+      run:
+        shell: bash
     env:
       FLOSSED_CONFIGURED: http://127.0.0.1:9/
     steps:
@@ -50,6 +69,7 @@ jobs:
       # a week is time to notice a malicious release of a dependency
       - run: pip install --uploaded-prior-to P7D "$(grep '^ida-hcli==' requirements-dev.txt)" "$(grep '^pytest==' requirements-dev.txt)"
       - name: Install the libraries that IDA needs
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1 libopengl0 \
@@ -59,6 +79,9 @@ jobs:
         env:
           HCLI_API_KEY: ${{ secrets.HCLI_API_KEY }}
           VERSION: ${{ matrix.version }}
+          BUILD: ${{ matrix.build }}
+          PYTHON: ${{ matrix.python }}
+          FOLDER: ${{ runner.temp }}/${{ runner.os == 'macOS' && 'IDA.app' || 'ida' }}
           # set by the owner of the license, who accepts https://hex-rays.com/eula with it
           ACCEPTED: ${{ vars.IDA_ACCEPT_EULA }}
         # the output names the license and its owner
@@ -70,14 +93,15 @@ jobs:
           license=(licenses/idapro_*.hexlic)
           license="${license[0]#licenses/idapro_}"
           hcli ida install --yes --accept-eula --set-default \
-            --download-id "ida-pro:${VERSION}:x64linux" --license-id "${license%.hexlic}" \
-            --install-dir "${RUNNER_TEMP}/ida" > /dev/null 2>&1 ||
+            --download-id "ida-pro:${VERSION}:${BUILD}" --license-id "${license%.hexlic}" \
+            --install-dir "${FOLDER}" > /dev/null 2>&1 ||
             { echo "::error::HCLI could not install IDA."; exit 1; }
-          "${RUNNER_TEMP}/ida/idapyswitch" --force-path "${pythonLocation}/lib/libpython3.13.so.1.0"
+          [ "${RUNNER_OS}" != macOS ] || FOLDER+=/Contents/MacOS
+          "${FOLDER}/idapyswitch" --force-path "${pythonLocation}/${PYTHON}"
           hcli ida python create-environment
-          echo "IDA_INSTALL_DIR=${RUNNER_TEMP}/ida" >> "${GITHUB_ENV}"
+          echo "IDA_INSTALL_DIR=${FOLDER}" >> "${GITHUB_ENV}"
       - name: Install the plugin
         run: |
           python scripts/ida/package_plugin.py plugin.zip
           hcli plugin install plugin.zip --config "service_url=${FLOSSED_CONFIGURED}"
-      - run: xvfb-run -a python -m pytest --tb=short tests/ida_app
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m pytest --tb=short tests/ida_app

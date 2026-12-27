@@ -31,11 +31,25 @@ concurrency:
 
 jobs:
   binja:
-    name: Binary Ninja (${{ github.event_name == 'schedule' && 'dev' || 'stable' }})
+    name: Binary Ninja ${{ github.event_name == 'schedule' && 'dev' || 'stable' }} (${{ matrix.os }})
     if: github.ref == 'refs/heads/main' && !github.event.repository.fork
     environment: binaryninja
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - os: ubuntu-latest
+            build: linux
+          - os: macos-latest
+            build: macosx
+          - os: windows-latest
+            build: win64
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +61,7 @@ jobs:
       # a week is time to notice a malicious release of a dependency
       - run: pip install --uploaded-prior-to P7D "$(grep '^pytest==' requirements-dev.txt)" "$(grep '^requests==' requirements-dev.txt)"
       - name: Install the libraries that Binary Ninja needs
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1 libopengl0 \
@@ -56,6 +71,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           BN_LICENSE_B64: ${{ secrets.BN_LICENSE_B64 }}
+          BUILD: ${{ matrix.build }}
           CHANNEL: ${{ github.event_name == 'schedule' && '--dev' || '' }}
           SCRIPT: https://raw.githubusercontent.com/Vector35/binaryninja-api/87aa4de424fe73ca528e86b00b5e3b146facf851/scripts/download_headless.py
           SHA256: b1f2270df33760b7fda4044885599bee50f5d21560825ed0a6a2bca0deaaac78
@@ -70,12 +86,22 @@ jobs:
                       print(f"::add-mask::{value}")
           EOF
           curl -fsSL --retry 3 -o download.py "${SCRIPT}"
-          echo "${SHA256}  download.py" | sha256sum --check
-          BN_HEADLESS_LICENSE=<(base64 -d <<< "${BN_LICENSE_B64}") \
-            python download.py --quiet ${CHANNEL} --output binja.zip ||
+          [ "$(openssl dgst -sha256 -r download.py | cut -d ' ' -f 1)" = "${SHA256}" ]
+          base64 -d <<< "${BN_LICENSE_B64}" > license.dat
+          BN_HEADLESS_LICENSE=license.dat \
+            python download.py --quiet ${CHANNEL} --platform "${BUILD}" --output download ||
             { echo "::error::Vector 35 did not provide the download."; exit 1; }
-          unzip -q binja.zip
-          echo "BN_INSTALL_DIR=${PWD}/binaryninja" >> "${GITHUB_ENV}"
+          rm license.dat
+          folder=binaryninja
+          case "${BUILD}" in
+            linux) unzip -q download ;;
+            macosx)
+              mkdir binaryninja
+              hdiutil attach -quiet -nobrowse -mountpoint binaryninja download
+              folder+="/Binary Ninja.app/Contents/MacOS" ;;
+            win64) 7z x -obinaryninja download > /dev/null ;;
+          esac
+          echo "BN_INSTALL_DIR=${RUNNER_TEMP}/${folder}" >> "${GITHUB_ENV}"
       - env:
           BN_LICENSE_B64: ${{ secrets.BN_LICENSE_B64 }}
-        run: BN_LICENSE="$(base64 -d <<< "${BN_LICENSE_B64}")" xvfb-run -a python -m pytest --tb=short tests/binja_app
+        run: BN_LICENSE="$(base64 -d <<< "${BN_LICENSE_B64}")" ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python -m pytest --tb=short tests/binja_app

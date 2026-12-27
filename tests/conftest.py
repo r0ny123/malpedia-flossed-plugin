@@ -51,6 +51,8 @@ class Service(BaseHTTPRequestHandler):
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    # the server asks for the name of the host, which takes 35 s on GitHub's Macs
+    monkeypatch.setattr(socket, "getfqdn", str)
     # an earlier service, on the same port by chance, may have set a rate limit
     monkeypatch.setattr(lookup, "_turns", {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
