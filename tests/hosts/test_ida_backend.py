@@ -14,7 +14,7 @@ UTF_16_WITH_ENCODING = C_16 | 1 << 24
 DATA = b"first\0" + "wide".encode("utf-16-le") + b"\0\0" + "ünï".encode() + b"\0"
 ITEMS = [
     (BASE, 6, C, "first"),
-    (BASE + 6, 10, UTF_16_WITH_ENCODING, "wide"),
+    (BASE + 8, 8, UTF_16_WITH_ENCODING, "wide"),
     (BASE + 16, 6, C, "ünï"),
     (BASE + 2, 4, DECOMPILER, "http://decompiled.example"),
 ]
@@ -44,7 +44,10 @@ def ida(monkeypatch):
     modules = {
         "ida_bytes": {
             "get_bytes": lambda address, size: DATA[address - BASE :][:size],
+            "get_flags": lambda address: address,
+            "get_item_size": lambda address: 2,
             "get_strlit_contents": get_strlit_contents,
+            "is_strlit": lambda flags: flags == BASE + 6,  # IDA took "w" for a string
         },
         "ida_idp": {"IDB_Hooks": object, "IDP_Hooks": object},
         "ida_kernwin": {

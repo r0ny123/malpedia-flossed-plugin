@@ -97,6 +97,8 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
                 chunk, base, offset = _chunk(address, length), address, 0
             content = chunk[offset : offset + length].rstrip(b"\0")
             text = content.decode("ascii") if content.isascii() else ""
+        elif ida_nalt.get_str_type_code(strtype) == ida_nalt.STRTYPE_C_16 and _is_cut(address):
+            address, length = address - 2, length + 2
         if not text:
             if is_synthetic(strtype):
                 text, kind = str(strings[index]), "derived"
@@ -108,6 +110,12 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
             kind = ida_nalt.encoding_from_strtype(strtype) or kind
         found.append((address, kind, text))
     return found
+
+
+def _is_cut(address: int) -> bool:
+    """In programs for macOS, IDA takes the start of some UTF-16 strings for a string "P"."""
+    before = address - 2
+    return ida_bytes.is_strlit(ida_bytes.get_flags(before)) and ida_bytes.get_item_size(before) == 2
 
 
 def _chunk(address: int, length: int) -> bytes:

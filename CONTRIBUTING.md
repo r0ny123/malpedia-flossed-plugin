@@ -19,7 +19,7 @@ pip install --no-index --find-links "$GHIDRA_INSTALL_DIR/Ghidra/Features/PyGhidr
 python -m pytest tests/ghidra_app
 ```
 
-Those in `tests/ida_app` and `tests/binja_app` open the panel in a real IDA or Binary Ninja on Linux.
+Those in `tests/ida_app` and `tests/binja_app` open the panel in a real IDA or Binary Ninja.
 They are skipped unless `IDA_INSTALL_DIR` or `BN_INSTALL_DIR` is set. IDA needs the plugin
 installed, and Binary Ninja the contents of `license.dat` in `BN_LICENSE`.
 

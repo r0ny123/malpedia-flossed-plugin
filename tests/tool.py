@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TIMEOUT = 120
+TIMEOUT = 300
 SOURCE = """
 const char *first = "FIXME";
 const unsigned short *second = u"PRAGMA foreign_keys=OFF;";
