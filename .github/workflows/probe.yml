@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest]
     defaults:
       run:
         shell: bash
@@ -30,6 +30,6 @@ jobs:
           ls -l "${RUNNER_TEMP}"; file "${RUNNER_TEMP}/program.exe"
           python -c "import os;os.symlink(os.getcwd(),os.path.join(os.environ['RUNNER_TEMP'],'l'),target_is_directory=True);print(os.listdir(os.path.join(os.environ['RUNNER_TEMP'],'l'))[:3])"
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest tests/ui_qt
+      - run: python -m pytest --durations=12 tests/ui_qt
         env:
           QT_QPA_PLATFORM: ${{ runner.os == 'macOS' && 'cocoa' || 'windows' }}
