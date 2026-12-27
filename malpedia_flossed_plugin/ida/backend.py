@@ -2,6 +2,7 @@ from bisect import bisect
 from collections.abc import Callable
 
 import ida_bytes
+import ida_ida
 import ida_idp
 import ida_kernwin
 import ida_nalt
@@ -85,6 +86,7 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
     found = []
     info = ida_strlist.string_info_t()
     chunk, base = b"", 0
+    is_macho = ida_ida.inf_get_filetype() == ida_ida.f_MACHO
     for index in range(strings.size):
         if not ida_strlist.get_strlist_item(info, index):
             continue
@@ -97,7 +99,11 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
                 chunk, base, offset = _chunk(address, length), address, 0
             content = chunk[offset : offset + length].rstrip(b"\0")
             text = content.decode("ascii") if content.isascii() else ""
-        elif ida_nalt.get_str_type_code(strtype) == ida_nalt.STRTYPE_C_16 and _is_cut(address):
+        elif (
+            is_macho
+            and ida_nalt.get_str_type_code(strtype) == ida_nalt.STRTYPE_C_16
+            and _is_cut(address)
+        ):
             address, length = address - 2, length + 2
         if not text:
             if is_synthetic(strtype):
@@ -115,7 +121,11 @@ def _read(strings: idautils.Strings) -> list[tuple[int, str, str]]:
 def _is_cut(address: int) -> bool:
     """In programs for macOS, IDA takes the start of some UTF-16 strings for a string "P"."""
     before = address - 2
-    return ida_bytes.is_strlit(ida_bytes.get_flags(before)) and ida_bytes.get_item_size(before) == 2
+    return (
+        ida_bytes.is_strlit(ida_bytes.get_flags(before))
+        and ida_bytes.get_item_size(before) == 2
+        and not ida_bytes.has_xref(ida_bytes.get_flags(address))
+    )
 
 
 def _chunk(address: int, length: int) -> bytes:

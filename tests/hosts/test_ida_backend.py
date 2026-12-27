@@ -45,10 +45,12 @@ def ida(monkeypatch):
         "ida_bytes": {
             "get_bytes": lambda address, size: DATA[address - BASE :][:size],
             "get_flags": lambda address: address,
+            "has_xref": lambda flags: False,
             "get_item_size": lambda address: 2,
             "get_strlit_contents": get_strlit_contents,
             "is_strlit": lambda flags: flags == BASE + 6,  # IDA took "w" for a string
         },
+        "ida_ida": {"f_MACHO": 25, "inf_get_filetype": lambda: 25},
         "ida_idp": {"IDB_Hooks": object, "IDP_Hooks": object},
         "ida_kernwin": {
             "find_widget": lambda title: None,
@@ -91,6 +93,17 @@ def test_strings(ida):
         (BASE + 2, "derived", "http://decompiled.example"),
     ]
     assert (ida.options.strtypes, ida.options.minlen) == ([C], 5)
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "value"),
+    [("ida_ida", "inf_get_filetype", 11), ("ida_bytes", "has_xref", True)],
+)
+def test_a_short_string_before_a_whole_one_stays_apart(ida, monkeypatch, module, name, value):
+    from malpedia_flossed_plugin.ida.backend import IdaBackend
+
+    monkeypatch.setattr(sys.modules[module], name, lambda *_: value)
+    assert IdaBackend().Strings()[1] == (BASE + 8, "UTF-16", "ide")
 
 
 @pytest.mark.parametrize(("window", "calls"), [(None, ["clear"]), ("w", ["build", "refresh"])])

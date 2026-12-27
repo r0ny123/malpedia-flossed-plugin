@@ -16,13 +16,17 @@ def frame():
     return context and context.getCurrentViewFrame()
 
 
+def report(state):
+    Path(os.environ["FLOSSED_REPORT"]).write_text(state, encoding="utf-8")
+
+
 def start():
     if not frame():
         shown = [type(w).__name__ for w in QApplication.topLevelWidgets() if w.isVisible()]
-        state = f"no open file in {len(UIContext.allContexts())} windows, shown: {shown}"
-        Path(os.environ["FLOSSED_REPORT"]).write_text(state, encoding="utf-8")
+        report(f"no open file in {len(UIContext.allContexts())} windows, shown: {shown}")
         QTimer.singleShot(500, start)
         return
+    report("the file is open")
     panel.run(
         lambda: (
             UIContext.activeContext().globalActions().executeAction("Malpedia FLOSSed\\Show Panel")
